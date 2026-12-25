@@ -41,3 +41,8 @@ example
 # generated native folders
 /ios
 /android
+
+# local build output and logs
+*.log
+autolink-test.*
+/distribution/*.apk

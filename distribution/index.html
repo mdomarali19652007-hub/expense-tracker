@@ -1,0 +1,121 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Get Tally</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='9' fill='%2324324D'/><path d='M9 9v14M14 9v14M19 9v14M24 9v14M6 21 27 11' stroke='white' stroke-width='2.4' stroke-linecap='round'/></svg>">
+<style>
+@font-face { font-family: Bricolage; src: url(/fonts/display.ttf); font-weight: 800; font-display: swap }
+@font-face { font-family: Manrope; src: url(/fonts/body.ttf); font-weight: 500; font-display: swap }
+@font-face { font-family: Manrope; src: url(/fonts/bold.ttf); font-weight: 700; font-display: swap }
+
+:root {
+  --bg: #ECEDF0; --surface: #FFFFFF; --ink: #151A23; --soft: #586273; --line: #D5D8DE;
+  --button: #24324D; --on-button: #FFFFFF; --focus: #3D66C4;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #0B0D11; --surface: #15181E; --ink: #F1F3F6; --soft: #A0A8B5; --line: #2A2F38;
+    --button: #F1F3F6; --on-button: #151A23; --focus: #8FB0FF;
+  }
+}
+* { box-sizing: border-box; margin: 0 }
+body {
+  min-height: 100vh; min-height: 100dvh; padding: 28px 22px 40px;
+  background: var(--bg); color: var(--ink);
+  font: 500 17px/1.55 Manrope, system-ui, sans-serif; -webkit-text-size-adjust: 100%;
+}
+main { max-width: 1040px; margin: 0 auto }
+h1 { font: 800 clamp(44px, 13vw, 84px)/.96 Bricolage, system-ui, sans-serif; letter-spacing: -.035em; text-wrap: balance }
+h2 { font: 800 25px/1.2 Bricolage, system-ui, sans-serif; letter-spacing: -.015em }
+.lead { margin-top: 18px; max-width: 34ch; font-size: 19px; color: var(--soft) }
+strong { font-weight: 700; color: var(--ink) }
+
+.get {
+  display: flex; align-items: center; justify-content: center; min-height: 64px; margin-top: 28px; padding: 12px 30px;
+  border-radius: 999px; background: var(--button); color: var(--on-button);
+  font-size: 19px; font-weight: 700; text-decoration: none; transition: transform .12s ease-out;
+}
+.get:active { transform: scale(.97) }
+a:focus-visible, .get:focus-visible { outline: 3px solid var(--focus); outline-offset: 4px }
+.about { margin-top: 14px; color: var(--soft); font-size: 15px; text-align: center }
+
+/* The pass: scan it from a PC screen. Phones already have the button, so they don't get it. */
+.pass { display: none }
+.pass svg { display: block; width: 100%; border-radius: 22px; background: #fff; fill: #0F141D }
+.pass p { color: #C9D2E0 }
+.pass .addr { margin-top: 2px; color: #fff; font-weight: 700; font-size: 21px; overflow-wrap: anywhere; user-select: all }
+
+.steps { margin-top: 52px }
+ol { list-style: none; padding: 0; margin-top: 18px; counter-reset: s }
+li { counter-increment: s; position: relative; padding: 0 0 24px 52px }
+li::before {
+  content: counter(s); position: absolute; left: 0; top: 0; width: 34px; height: 34px; border-radius: 50%;
+  display: grid; place-items: center; background: var(--surface); font-weight: 700; font-size: 16px;
+}
+li:not(:last-child)::after { content: ''; position: absolute; left: 16px; top: 42px; bottom: 8px; width: 2px; border-radius: 2px; background: var(--line) }
+li p { color: var(--soft); max-width: 52ch }
+li strong { display: block; line-height: 34px }
+.notes { margin-top: 20px; padding-top: 24px; border-top: 2px solid var(--line); display: grid; gap: 16px }
+.notes p { color: var(--soft); max-width: 58ch }
+
+.missing { display: none; margin-top: 28px; padding: 18px 20px; border-radius: 20px; background: var(--surface) }
+[data-state=missing] .get, [data-state=missing] .about { display: none }
+[data-state=missing] .missing { display: block }
+
+@media (min-width: 800px) {
+  body { padding: 72px 48px }
+  .hero { display: grid; grid-template-columns: 1fr 380px; gap: 72px; align-items: center }
+  .get { display: inline-flex }
+  .about { text-align: left }
+  .pass {
+    display: block; padding: 26px 26px 24px; border-radius: 40px;
+    background: linear-gradient(155deg, #3B4A66, #1E2738 52%, #0F141D);
+  }
+  .pass h2 { color: #fff; margin-bottom: 18px }
+  .pass p:first-of-type { margin-top: 18px }
+  [data-network=offline] .pass { display: none }
+  .steps { margin-top: 84px }
+  ol { display: grid; grid-template-columns: repeat(3, 1fr); gap: 36px }
+  li { padding: 48px 0 0 }
+  li:not(:last-child)::after { left: 46px; right: -24px; top: 16px; bottom: auto; width: auto; height: 2px }
+  .notes { grid-template-columns: 1fr 1fr; gap: 48px; margin-top: 40px }
+}
+@media (prefers-reduced-motion: reduce) { * { transition: none !important } }
+</style>
+</head>
+<body data-state="{{state}}" data-network="{{network}}">
+<main>
+  <section class="hero">
+    <div>
+      <h1>Put Tally on your phone</h1>
+      <p class="lead">Track what you spend, earn and save. This download comes straight from a PC on your network.</p>
+      <a class="get" href="/Tally.apk" download="Tally.apk">Download Tally</a>
+      <p class="about">{{size}} for Android 7 or newer. Updated {{date}}.</p>
+      <div class="missing"><strong>The app file isn’t here yet.</strong> Put Tally.apk in the folder this page runs from, then reload.</div>
+    </div>
+    <aside class="pass">
+      <h2>Scan with your phone</h2>
+      {{qr}}
+      <p>Or type this in its browser</p>
+      <p class="addr">{{url}}</p>
+    </aside>
+  </section>
+
+  <section class="steps">
+    <h2>How to install it</h2>
+    <ol>
+      <li><strong>Download it on your phone</strong><p>Your phone has to be on the same Wi-Fi as this PC. If the browser warns about the file, choose to keep it.</p></li>
+      <li><strong>Open the file</strong><p>Tap the finished download. It’s also in your Downloads folder, named Tally.apk.</p></li>
+      <li><strong>Allow it, then install</strong><p>The first time, Android asks to allow apps from your browser. Turn that on, go back and tap Install.</p></li>
+    </ol>
+    <div class="notes">
+      <p><strong>Already have Tally?</strong> Install this over it. Your transactions stay where they are, so don’t uninstall the old one first.</p>
+      <p><strong>It says “App not installed”?</strong> Tally needs a 64-bit phone, which covers nearly all recent ones. iPhones can’t install it.</p>
+    </div>
+  </section>
+</main>
+</body>
+</html>
