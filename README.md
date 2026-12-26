@@ -1,6 +1,8 @@
 <div align="center">
 
-# ৳ Tally
+<img src="assets/logo/tally-logo.svg" width="112" alt="Tally logo: a taka sign that winks and smiles">
+
+# Tally
 
 **The expense tracker you can just talk to.**
 

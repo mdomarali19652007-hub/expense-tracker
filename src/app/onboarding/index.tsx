@@ -1,6 +1,6 @@
 import Ionicons from '@expo/vector-icons/Ionicons';
 import { router } from 'expo-router';
-import { StyleSheet, View } from 'react-native';
+import { Image, StyleSheet, View } from 'react-native';
 import Animated, { ZoomIn } from 'react-native-reanimated';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
@@ -9,8 +9,7 @@ import { useBackup } from '@/components/backup';
 import { NextButton } from '@/components/onboarding';
 import { PressScale, T } from '@/components/ui';
 import type { IconName } from '@/lib/categories';
-import { currencySymbol } from '@/lib/format';
-import { F, useAppTheme } from '@/theme/theme';
+import { useAppTheme } from '@/theme/theme';
 
 const POINTS: { icon: IconName; title: string }[] = [
   { icon: 'flash-outline', title: 'Log a spend in seconds' },
@@ -25,8 +24,8 @@ export default function Welcome() {
     <SafeAreaView style={{ flex: 1, backgroundColor: colors.bg }}>
       <Backdrop />
       <View style={styles.body}>
-        <Animated.View entering={ZoomIn.duration(360)} style={[styles.mark, { backgroundColor: colors.ink }]}>
-          <T style={{ fontFamily: F.displayX, fontSize: 44, lineHeight: 52, color: colors.bg }}>{currencySymbol()}</T>
+        <Animated.View entering={ZoomIn.duration(360)}>
+          <Image source={require('../../../assets/images/logo.png')} accessible={false} style={styles.mark} />
         </Animated.View>
 
         <View style={{ gap: 8 }}>
@@ -67,7 +66,7 @@ export default function Welcome() {
 
 const styles = StyleSheet.create({
   body: { flex: 1, justifyContent: 'center', paddingHorizontal: 26, gap: 22, width: '100%', maxWidth: 560, alignSelf: 'center' },
-  mark: { width: 76, height: 76, borderRadius: 24, alignItems: 'center', justifyContent: 'center', transform: [{ rotate: '-6deg' }] },
+  mark: { width: 76, height: 76, transform: [{ rotate: '-6deg' }] },
   point: { flexDirection: 'row', alignItems: 'center', gap: 14 },
   pointIcon: { width: 44, height: 44, borderRadius: 22, alignItems: 'center', justifyContent: 'center' },
   restore: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, paddingVertical: 14 },
