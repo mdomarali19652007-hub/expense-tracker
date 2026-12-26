@@ -89,7 +89,7 @@ export default function AiSetup() {
           <Card style={{ gap: 8 }}>
             <T variant="bodyStrong">What gets sent</T>
             <T variant="body" color={colors.inkSoft}>
-              Only what you type, the photos you send, and the names of your categories and accounts go to Groq, the company that runs the AI. Groq says it doesn’t keep it, except sometimes to look into errors or abuse. Your past transactions, balances and budgets stay on this phone.
+              Your recent chat and any attached photos, plus the names of your categories and accounts, go to Groq, the company that runs the AI. Your transaction history, balances, budgets and savings goals stay on this phone. Tally calculates answers from those records locally, and those local results are not sent back to Groq as chat history. Tally checks requested changes and asks you to confirm before applying them.
             </T>
             <T variant="body" color={colors.inkSoft}>
               The key stays in this phone’s secure storage and isn’t included in backups.

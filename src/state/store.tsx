@@ -107,6 +107,8 @@ function reducer(state: State, action: Action): State {
 type StoreValue = State & {
   add: (tx: Omit<Tx, 'id'>) => string;
   remove: (id: string) => void;
+  /** Waits for SQLite before updating state; used when an action must report a confirmed delete. */
+  removeAndWait: (id: string) => Promise<void>;
   update: (id: string, patch: Partial<Omit<Tx, 'id'>>) => void;
   /** Saves these limits together, and the split they make. The monthly budget stays as it is. */
   saveLimits: (limits: Record<ExpenseCategoryId, number>) => Promise<void>;
@@ -189,6 +191,10 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     remove: (id) => {
       dispatch({ type: 'remove', id });
       persist(deleteTx(db, id));
+    },
+    removeAndWait: async (id) => {
+      await deleteTx(db, id);
+      dispatch({ type: 'remove', id });
     },
     update: (id, patch) => {
       const current = state.txs.find((t) => t.id === id);

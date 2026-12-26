@@ -44,7 +44,7 @@ Your records stay on your phone. No ads, no account, no subscription.
 
 **Tracking**
 
-- 🤖 **AI chat:** describe one or many entries in your own words, or send a receipt photo. Edit, approve or undo them.
+- 🤖 **AI assistant:** describe one or many entries in your own words, or send a receipt photo. Ask about spending, balances, budgets and goals, search transactions, or open app screens. Budget, goal and delete changes are shown for approval before they happen.
 - 💸 **Expenses, income and transfers** between your own accounts
 - 🏦 **Accounts and wallets:** cash, bank, card and mobile wallet, each with its own balance
 - 🔁 **Recurring entries:** weekly, monthly or yearly
@@ -83,7 +83,7 @@ The app connects to one outside service, and only if you turn it on.
 | You use the AI chat | Your recent chat messages and photos, plus the names of your categories and accounts | [Groq](https://groq.com), which runs the AI |
 | You use anything else | Nothing | Nowhere |
 
-Your past transactions, balances and budgets are never sent. The AI chat uses your own free Groq key, which is kept in the phone's secure storage and left out of backups.
+Your stored transaction history, balances, budgets and savings goals are never sent. Answers calculated from those records stay local and are redacted from later AI chat context. The AI chat uses your own free Groq key, which is kept in the phone's secure storage and left out of backups.
 
 ## Quick start
 

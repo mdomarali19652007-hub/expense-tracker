@@ -1,6 +1,7 @@
 import type { Category, TxType } from './categories';
 import { CHAT_VOICE } from './copy';
-import type { Account, Method, RecurringFrequency, Tx } from './stats';
+import type { Account, Goal, Method, RecurringFrequency, Tx } from './stats';
+import type { Rollover } from './rollover';
 
 /**
  * The chat that turns "lunch 250, bus 40 yesterday" or a photo of a receipt into transactions.
@@ -22,6 +23,12 @@ export type AiContext = {
   /** Expense and income categories the user has now. */
   categories: Category[];
   accounts: Account[];
+  /** App data stays local; actions are resolved against this context after the AI replies. */
+  transactions: Tx[];
+  budgets: Record<string, number>;
+  monthlyBudget: number;
+  rollover: Rollover | null;
+  goals: Goal[];
   currency: string;
   /** How many the currency is shown with. Taka has none, so receipts are rounded to whole taka. */
   decimals: number;
@@ -31,14 +38,35 @@ export type AiContext = {
 };
 
 export type AiEntry = { tx: Omit<Tx, 'id'>; repeat: RecurringFrequency | null };
+
+export type AiActionType =
+  | 'none' | 'navigate' | 'monthly_summary' | 'top_expenses' | 'account_balance'
+  | 'budget_status' | 'goal_status' | 'find_transactions' | 'set_monthly_budget'
+  | 'set_category_budget' | 'create_goal' | 'delete_transaction';
+
+/** A structured request only. The app validates it and performs all reads/writes locally. */
+export type AiAction = {
+  type: AiActionType;
+  screen: 'home' | 'activity' | 'budgets' | 'insights' | 'accounts' | 'goals' | 'reports' | 'recurring' | 'settings' | 'categories' | null;
+  period: 'week' | 'month' | 'all';
+  query: string;
+  account: string | null;
+  category: string | null;
+  amount: number | null;
+  name: string;
+  date: string | null;
+  deadline: string | null;
+};
+
+export type PendingAiAction = { action: AiAction; status: 'waiting' | 'done' | 'dismissed'; targetId?: string; description: string };
 /** `uri` is for showing it, `base64` (JPEG) for sending it. */
 export type Photo = { uri: string; base64: string; width: number; height: number };
 /** Entries wait on a card until the user approves them. `ids` are the saved transactions. */
 export type EntryCard = { entries: AiEntry[]; status: 'waiting' | 'added' | 'dismissed' | 'replaced'; ids: string[] };
 export type ChatMessage =
   | { id: string; from: 'user'; text: string; photo?: Photo }
-  | { id: string; from: 'ai'; text: string; card?: EntryCard };
-export type AiReply = { text: string; entries: AiEntry[] };
+  | { id: string; from: 'ai'; text: string; card?: EntryCard; action?: PendingAiAction; /** Local results stay visible here but are redacted from later Groq requests. */ localOnly?: boolean };
+export type AiReply = { text: string; entries: AiEntry[]; action: AiAction };
 
 /** `message` is written for the user. `badKey` means the key itself needs replacing. */
 export class AiError extends Error {
@@ -74,13 +102,36 @@ const SCHEMA = {
         additionalProperties: false,
       },
     },
+    action: {
+      type: 'object',
+      properties: {
+        type: { type: 'string', enum: ['none', 'navigate', 'monthly_summary', 'top_expenses', 'account_balance', 'budget_status', 'goal_status', 'find_transactions', 'set_monthly_budget', 'set_category_budget', 'create_goal', 'delete_transaction'] },
+        screen: nullable('string'),
+        period: { type: 'string', enum: ['week', 'month', 'all'] },
+        query: { type: 'string' },
+        account: nullable('string'),
+        category: nullable('string'),
+        amount: nullable('number'),
+        name: { type: 'string' },
+        date: nullable('string'),
+        deadline: nullable('string'),
+      },
+      required: ['type', 'screen', 'period', 'query', 'account', 'category', 'amount', 'name', 'date', 'deadline'],
+      additionalProperties: false,
+    },
   },
-  required: ['reply', 'entries'],
+  required: ['reply', 'entries', 'action'],
   additionalProperties: false,
 };
 
 const pad = (n: number) => String(n).padStart(2, '0');
 const isoDay = (d: Date) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+const validIsoDate = (value: string) => {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const [year, month, day] = value.split('-').map(Number);
+  const parsed = new Date(year, month - 1, day);
+  return parsed.getFullYear() === year && parsed.getMonth() === month - 1 && parsed.getDate() === day;
+};
 
 export function systemPrompt(ctx: AiContext) {
   const list = (kind: TxType) =>
@@ -98,16 +149,27 @@ ${list('income')}
 Accounts (id: name, type):
 ${ctx.accounts.map((a) => `- ${a.id}: ${a.name}, ${a.type}`).join('\n')}
 
-You answer with a reply and a list of entries. The app shows the reply as your chat message, and the entries under it on a card with a button to approve them. Nothing is saved until the person taps that button.
+You answer with a short reply, a list of new entries, and one structured action. The app runs actions locally after validating them. You do not receive the user's transaction history, balances, budgets or savings goals; the app calculates those on the phone.
 
 ${CHAT_VOICE}
 The voice is only for reply. Titles, notes and everything else in entries stay plain and factual.
 
 reply:
 - One or two short sentences in the language they used. Plain text only.
-- With entries, just introduce them. The card shows the details, so don't repeat them. Never say something is added or saved.
-- If they tell you to go ahead or to cancel, leave entries empty and point them to the buttons on the card, because only they can approve.
-- If they ask for something else, say briefly what you can do: record expenses, income and transfers from words or a photo. You can't see their balances, budgets or past entries.
+- With entries or actions, briefly introduce what the app will do. Never claim something is already saved or changed.
+- For actions that change data, clearly say the person will review and confirm first.
+- If they ask for something unsupported, say so honestly.
+
+action:
+- Always return one action object. Use type "none" when no app action is needed.
+- Use "navigate" to open a screen: home, activity, budgets, insights, accounts, goals, reports, recurring, settings or categories.
+- Use "monthly_summary" for spending/income/net totals; "top_expenses" for largest expenses; "account_balance" for one account; "budget_status" for budget usage; "goal_status" for savings goals; and "find_transactions" to search records. These are read-only and the app computes the answer locally.
+- For read actions, choose period week, month or all. Use account as an account id from the list when relevant. Use category as a category id when relevant. Use query as a short search phrase for finding records.
+- Use "set_monthly_budget" with amount, "set_category_budget" with category id and amount, "create_goal" with name and target amount, or "delete_transaction" with a short query and optional exact date YYYY-MM-DD.
+- Write actions always require user confirmation in the app. Never claim that the change has already happened.
+- For a goal deadline, use YYYY-MM-DD or null. For unknown fields use null, empty string, or the default period "month" as appropriate.
+- Do not put an action in entries. Do not create a transaction entry when the user is asking to inspect, navigate, change a budget, create a savings goal or delete an existing transaction.
+- When the user asks to add a new expense, income or transfer, use entries and action.type "none".
 
 entries:
 - Make one entry per separate purchase, payment or transfer. If one total covers several things, make one entry.
@@ -133,11 +195,43 @@ Leave entries empty and ask one short question in reply when something essential
 /** Checks the AI's answer against what the app actually has, so nothing odd ever reaches the card. */
 export function toReply(raw: unknown, ctx: AiContext): AiReply {
   const unusable = new AiError('The AI’s answer didn’t make sense. Try again, or word it differently.');
-  const ask = (text: string): AiReply => ({ text, entries: [] });
-  const data = raw as { reply?: unknown; entries?: unknown } | null;
-  if (!data || typeof data !== 'object' || !Array.isArray(data.entries)) throw unusable;
+  const ask = (text: string): AiReply => ({ text, entries: [], action: { type: 'none', screen: null, period: 'month', query: '', account: null, category: null, amount: null, name: '', date: null, deadline: null } });
+  const data = raw as { reply?: unknown; entries?: unknown; action?: unknown } | null;
+  if (!data || typeof data !== 'object' || !Array.isArray(data.entries) || !data.action || typeof data.action !== 'object') throw unusable;
   let text = typeof data.reply === 'string' ? data.reply.trim() : '';
   if (!data.entries.length && !text) throw unusable;
+
+  const a = data.action as Record<string, unknown>;
+  const allowed: AiActionType[] = ['none', 'navigate', 'monthly_summary', 'top_expenses', 'account_balance', 'budget_status', 'goal_status', 'find_transactions', 'set_monthly_budget', 'set_category_budget', 'create_goal', 'delete_transaction'];
+  const screens: NonNullable<AiAction['screen']>[] = ['home', 'activity', 'budgets', 'insights', 'accounts', 'goals', 'reports', 'recurring', 'settings', 'categories'];
+  const type = allowed.includes(a.type as AiActionType) ? a.type as AiActionType : 'none';
+  const action: AiAction = {
+    type,
+    screen: screens.includes(a.screen as NonNullable<AiAction['screen']>) ? a.screen as NonNullable<AiAction['screen']> : null,
+    period: a.period === 'week' || a.period === 'all' ? a.period : 'month',
+    query: typeof a.query === 'string' ? a.query.trim().slice(0, 100) : '',
+    account: typeof a.account === 'string' ? a.account.slice(0, 100) : null,
+    category: typeof a.category === 'string' ? a.category.slice(0, 100) : null,
+    amount: typeof a.amount === 'number' && Number.isFinite(a.amount)
+      ? Math.round(a.amount * 10 ** ctx.decimals) / 10 ** ctx.decimals
+      : null,
+    name: typeof a.name === 'string' ? a.name.trim().slice(0, 80) : '',
+    date: typeof a.date === 'string' ? a.date : null,
+    deadline: typeof a.deadline === 'string' ? a.deadline : null,
+  };
+  if (type === 'set_monthly_budget' || type === 'set_category_budget' || type === 'create_goal') {
+    if (action.amount === null || action.amount < 0 || (type === 'create_goal' && action.amount <= 0)) return ask('What amount should I use?');
+  }
+  if ((type === 'set_category_budget' && !ctx.categories.some((c) => c.kind === 'expense' && c.id === action.category))
+    || (type === 'top_expenses' && action.category && !ctx.categories.some((c) => c.kind === 'expense' && c.id === action.category))
+    || (type === 'find_transactions' && action.category && action.category !== 'transfer' && !ctx.categories.some((c) => c.id === action.category))
+    || (['account_balance', 'find_transactions'].includes(type) && action.account && !ctx.accounts.some((a) => a.id === action.account))
+    || (type === 'account_balance' && !action.account)) return ask('I couldn’t match that account or category. Please choose one from the app.');
+  if (type === 'navigate' && !action.screen) return ask('Which part of Tally should I open?');
+  if (type === 'create_goal' && !action.name) return ask('What should I name the savings goal?');
+  if (action.date && !validIsoDate(action.date)) return ask('What date should I search for? Please use a real date.');
+  if (action.deadline && !validIsoDate(action.deadline)) return ask('What date should I use for the goal deadline?');
+  if ((type === 'find_transactions' || type === 'delete_transaction') && !action.query) return ask('What transaction should I look for?');
 
   const entries: AiEntry[] = [];
   for (const e of data.entries as Record<string, unknown>[]) {
@@ -182,7 +276,8 @@ export function toReply(raw: unknown, ctx: AiContext): AiReply {
       },
     });
   }
-  return { text, entries };
+  if (entries.length && action.type !== 'none') return ask('I can prepare a transaction or another app action at a time. Which should I do first?');
+  return { text, entries, action };
 }
 
 export const methodFor = (a?: Account): Method => (a?.type === 'cash' ? 'cash' : a?.type === 'card' ? 'card' : 'bank');
@@ -226,12 +321,19 @@ export function toApiMessages(chat: ChatMessage[], ctx: AiContext): { messages: 
   const messages: ApiMessage[] = [{ role: 'system', content: systemPrompt(ctx) }];
   recent.forEach((m, i) => {
     if (m.from === 'ai') {
-      const entries = m.card?.entries.map(({ tx, repeat }) => ({
-        type: tx.type, title: tx.title, amount: tx.amount, category: tx.type === 'transfer' ? null : tx.category, date: isoDay(new Date(tx.date)),
-        account: tx.accountId ?? null, to_account: tx.toAccountId ?? null, repeat: repeat ?? 'none', note: tx.note ?? null,
-      }));
-      messages.push({ role: 'assistant', content: JSON.stringify({ reply: m.text, entries: entries ?? [] }) });
+      // Locally computed answers can contain balances, spending totals and transaction details.
+      // Keep them visible in chat, but never send those values back to the AI as conversation history.
+      if (m.localOnly) {
+        messages.push({ role: 'assistant', content: JSON.stringify({ reply: 'The app handled a private data request locally. Its result is not included in this chat context.', entries: [], action: { type: 'none', screen: null, period: 'month', query: '', account: null, category: null, amount: null, name: '', date: null, deadline: null } }) });
+      } else {
+        const entries = m.card?.entries.map(({ tx, repeat }) => ({
+          type: tx.type, title: tx.title, amount: tx.amount, category: tx.type === 'transfer' ? null : tx.category, date: isoDay(new Date(tx.date)),
+          account: tx.accountId ?? null, to_account: tx.toAccountId ?? null, repeat: repeat ?? 'none', note: tx.note ?? null,
+        }));
+        messages.push({ role: 'assistant', content: JSON.stringify({ reply: m.text, entries: entries ?? [], action: { type: 'none', screen: null, period: 'month', query: '', account: null, category: null, amount: null, name: '', date: null, deadline: null } }) });
+      }
       if (m.card) outcome = OUTCOME[m.card.status];
+      if (m.action) outcome = m.action.status === 'done' ? 'The person confirmed the app action and it was completed.' : m.action.status === 'dismissed' ? 'The person cancelled the app action.' : 'The app action is waiting for the person to confirm it.';
       return;
     }
     const said = m.text || 'Add this.';

@@ -8,12 +8,13 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { EntryCardView } from '@/components/entry-card';
 import { Backdrop } from '@/components/motion';
 import { PrimaryButton } from '@/components/tx-form';
-import { Chip, IconButton, PressScale, T, tap } from '@/components/ui';
-import { AiError, ask, MAX_TEXT, readyToSave, type AiContext, type ChatMessage, type EntryCard, type Photo } from '@/lib/ai-entry';
+import { Card, Chip, IconButton, PressScale, T, tap } from '@/components/ui';
+import { AiError, ask, MAX_TEXT, readyToSave, type AiAction, type AiContext, type ChatMessage, type EntryCard, type PendingAiAction, type Photo } from '@/lib/ai-entry';
+import { describePendingAction, findActionMatches, runAiReadAction } from '@/lib/ai-actions';
 import { readAiKey } from '@/lib/ai-key';
-import { expenseCategories, incomeCategories } from '@/lib/categories';
+import { categoryOf, expenseCategories, incomeCategories } from '@/lib/categories';
 import { chatNow, setChat, useChat } from '@/lib/chat';
-import { currencyCode, currencyDecimals } from '@/lib/format';
+import { currencyCode, currencyDecimals, money } from '@/lib/format';
 import { getPhoto, PhotoError, recoverPhoto } from '@/lib/photo';
 import { useStore } from '@/state/store';
 import { F, useAppTheme } from '@/theme/theme';
@@ -22,10 +23,15 @@ const EXAMPLES = ['Lunch 250 and a bus for 40', 'Got my salary, 45k', 'Netflix 1
 
 const newId = () => `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
 
+const ACTION_ROUTES: Record<NonNullable<AiAction['screen']>, string> = {
+  home: '/', activity: '/activity', budgets: '/budgets', insights: '/insights', accounts: '/accounts',
+  goals: '/goals', reports: '/reports', recurring: '/recurring', settings: '/settings', categories: '/categories',
+};
+
 /** A chat with the AI. It answers with a card of what it would add, and only the user's tap saves it. */
 export default function Assistant() {
   const { colors } = useAppTheme();
-  const { txs, accounts, add, addRecurring, remove } = useStore();
+  const { txs, accounts, budgets, monthlyBudget, rollover, goals, add, addRecurring, remove, removeAndWait, saveLimits, setMonthlyBudget, saveGoal } = useStore();
   /** undefined while it's being read from the phone. */
   const [key, setKey] = useState<string | null | undefined>(undefined);
   const messages = useChat();
@@ -44,6 +50,7 @@ export default function Assistant() {
   const typing = useRef(false);
   /** Cards being saved right now, so a double tap can't add them twice. */
   const saved = useRef(new Set<string>());
+  const runningActions = useRef(new Set<string>());
 
   // Read again on every return, since the key is set up on another screen.
   useFocusEffect(
@@ -65,11 +72,56 @@ export default function Assistant() {
   const setCard = (id: string, patch: Partial<EntryCard>) =>
     setChat(chatNow().map((m) => (m.id === id && m.from === 'ai' && m.card ? { ...m, card: { ...m.card, ...patch } } : m)));
 
+  const setAction = (id: string, patch: Partial<PendingAiAction>) =>
+    setChat(chatNow().map((m) => (m.id === id && m.from === 'ai' && m.action ? { ...m, action: { ...m.action, ...patch } } : m)));
+
+  const applyAction = async (id: string, pending: PendingAiAction) => {
+    if (pending.status !== 'waiting' || runningActions.current.has(id)) return;
+    runningActions.current.add(id);
+    try {
+      const action = pending.action;
+      if (action.type === 'set_monthly_budget' && action.amount !== null) {
+        await setMonthlyBudget(action.amount);
+      } else if (action.type === 'set_category_budget' && action.amount !== null && action.category) {
+        await saveLimits({ ...budgets, [action.category]: action.amount });
+      } else if (action.type === 'create_goal' && action.amount !== null) {
+        await saveGoal({
+          name: action.name,
+          target: action.amount,
+          saved: 0,
+          icon: 'flag-outline',
+          color: '#FFCF5C',
+          deadline: action.deadline ? new Date(`${action.deadline}T12:00:00`).toISOString() : undefined,
+        });
+      } else if (action.type === 'delete_transaction' && pending.targetId) {
+        if (!txs.some((tx) => tx.id === pending.targetId)) throw new Error('That transaction is no longer available.');
+        await removeAndWait(pending.targetId);
+      } else {
+        throw new Error('This action is no longer valid. Please ask again.');
+      }
+      setAction(id, { status: 'done' });
+      const doneText = action.type === 'delete_transaction' ? 'Deleted the transaction.'
+        : action.type === 'create_goal' ? `Created your “${action.name}” savings goal.`
+          : action.type === 'set_category_budget' ? `Updated the ${categoryOf(action.category ?? '').label} limit.`
+            : 'Updated your monthly budget.';
+      setChat([...chatNow(), { id: newId(), from: 'ai', text: doneText }]);
+    } catch (e) {
+      setChat([...chatNow(), { id: newId(), from: 'ai', text: e instanceof Error ? e.message : 'Could not complete that action.' }]);
+    } finally {
+      runningActions.current.delete(id);
+    }
+  };
+
   const context = (): AiContext => {
     const lastAccount = (type: 'expense' | 'income') => txs.find((t) => t.type === type && t.accountId)?.accountId;
     return {
       categories: [...expenseCategories(), ...incomeCategories()],
       accounts,
+      transactions: txs,
+      budgets,
+      monthlyBudget,
+      rollover,
+      goals,
       currency: currencyCode(),
       decimals: currencyDecimals(),
       defaultAccount: { expense: lastAccount('expense'), income: lastAccount('income') },
@@ -86,15 +138,44 @@ export default function Assistant() {
     setBusy(true);
     setError(null);
     try {
-      const reply = await ask(chatNow(), context(), key, abort.signal);
+      const ctx = context();
+      const reply = await ask(chatNow(), ctx, key, abort.signal);
       if (abort.signal.aborted) return;
-      // A new card takes the place of one still waiting, so there's only ever one to approve.
+
+      if (reply.action.type === 'navigate' && reply.action.screen) {
+        router.replace(ACTION_ROUTES[reply.action.screen] as never);
+        return;
+      }
+
+      let replyText = reply.text;
+      let pending: PendingAiAction | undefined;
+      let localOnly = false;
+      if (['monthly_summary', 'top_expenses', 'account_balance', 'budget_status', 'goal_status', 'find_transactions'].includes(reply.action.type)) {
+        localOnly = true;
+        replyText = [replyText, runAiReadAction(reply.action, ctx)].filter(Boolean).join('\n\n');
+      } else if (['set_monthly_budget', 'set_category_budget', 'create_goal', 'delete_transaction'].includes(reply.action.type)) {
+        if (reply.action.type === 'delete_transaction') {
+          localOnly = true;
+          const matches = findActionMatches(reply.action, ctx);
+          if (matches.length === 1) {
+            pending = { action: reply.action, status: 'waiting', targetId: matches[0].id, description: describePendingAction(reply.action, matches[0]) };
+          } else if (!matches.length) {
+            replyText = `${replyText}\n\nI couldn't find a matching transaction. Try a more specific name or date.`;
+          } else {
+            replyText = `${replyText}\n\nI found ${matches.length} matching transactions. Tell me a more specific name or date so I don't delete the wrong one:\n${matches.slice(0, 6).map((tx) => `• ${tx.title} — ${money(tx.amount)} (${new Date(tx.date).toLocaleDateString()})`).join('\n')}`;
+          }
+        } else {
+          pending = { action: reply.action, status: 'waiting', description: describePendingAction(reply.action) };
+        }
+      }
+
+      // A new card replaces any older entry proposal still waiting for approval.
       const before = reply.entries.length
         ? chatNow().map((m): ChatMessage => (m.from === 'ai' && m.card?.status === 'waiting' ? { ...m, card: { ...m.card, status: 'replaced' } } : m))
         : chatNow();
       setChat([
         ...before,
-        { id: newId(), from: 'ai', text: reply.text, card: reply.entries.length ? { entries: reply.entries, status: 'waiting', ids: [] } : undefined },
+        { id: newId(), from: 'ai', text: replyText, card: reply.entries.length ? { entries: reply.entries, status: 'waiting', ids: [] } : undefined, action: pending, localOnly },
       ]);
     } catch (e) {
       if (abort.signal.aborted) return;
@@ -260,6 +341,13 @@ export default function Assistant() {
                         onUndo={() => m.card && undo(m.id, m.card)}
                       />
                     ) : null}
+                    {m.action ? (
+                      <AiActionCard
+                        pending={m.action}
+                        onApprove={() => applyAction(m.id, m.action!)}
+                        onDismiss={() => setAction(m.id, { status: 'dismissed' })}
+                      />
+                    ) : null}
                   </View>
                 </Animated.View>
               ),
@@ -379,6 +467,25 @@ function Avatar({ size }: { size: number }) {
     <View style={[styles.avatar, { width: size, height: size, borderRadius: size / 2, backgroundColor: colors.ink }]}>
       <Ionicons name="sparkles" size={size * 0.5} color={colors.bg} />
     </View>
+  );
+}
+
+function AiActionCard({ pending, onApprove, onDismiss }: { pending: PendingAiAction; onApprove: () => void; onDismiss: () => void }) {
+  const { colors } = useAppTheme();
+  return (
+    <Card style={{ gap: 10, marginTop: 4, padding: 14 }}>
+      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+        <Ionicons name={pending.status === 'done' ? 'checkmark-circle' : 'sparkles'} size={18} color={pending.status === 'done' ? colors.pos : colors.ink} />
+        <T variant="bodyStrong">{pending.status === 'done' ? 'Done' : pending.status === 'dismissed' ? 'Cancelled' : 'Review action'}</T>
+      </View>
+      <T variant="body" color={colors.inkSoft}>{pending.description}</T>
+      {pending.status === 'waiting' ? (
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+          <View style={{ flex: 1 }}><PrimaryButton label="Confirm" icon="checkmark" onPress={onApprove} /></View>
+          <Chip label="Cancel" on={false} onPress={onDismiss} />
+        </View>
+      ) : null}
+    </Card>
   );
 }
 
