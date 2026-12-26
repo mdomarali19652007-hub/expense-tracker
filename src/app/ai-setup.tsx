@@ -95,6 +95,12 @@ export default function AiSetup() {
               The key stays in this phone’s secure storage and isn’t included in backups.
             </T>
           </Card>
+          <Card style={{ gap: 8 }}>
+            <T variant="bodyStrong">Provider status</T>
+            <T variant="body" color={colors.inkSoft}>
+              This build currently uses Groq with the API key you provide. ChatGPT account connection and Gemini/OpenRouter fallback are not configured yet. Tally does not add its own paid API or switch providers automatically; usage and any charges follow the Groq account tied to your key. When the free service or connection is unavailable, text requests can be saved in your encrypted on-device queue and retried manually.
+            </T>
+          </Card>
         </ScrollView>
         <View style={styles.footer}>
           <PrimaryButton label={busy ? 'Checking the key' : 'Save key'} icon="checkmark" disabled={busy || !key.trim()} onPress={save} />

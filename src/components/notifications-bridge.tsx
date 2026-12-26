@@ -2,9 +2,10 @@ import * as Notifications from 'expo-notifications';
 import { router } from 'expo-router';
 import { useSQLiteContext } from 'expo-sqlite';
 import { AppState } from 'react-native';
-import { useEffect, useRef } from 'react';
+import { useEffect, useMemo, useRef } from 'react';
 
 import { getUpdateToNotify, markUpdateNotified } from '@/lib/app-updates';
+import { findFinancialCheckup } from '@/lib/checkups';
 import { expenseCategories } from '@/lib/categories';
 import {
   budgetAlertText,
@@ -17,16 +18,16 @@ import {
   scheduleBillReminders,
   scheduleDailyReminders,
   type NotifyKind,
+  type QuietHours,
 } from '@/lib/notify';
 import { addDays, between, byCategory, startOfDay, startOfMonth, sum } from '@/lib/stats';
-import { useSettings } from '@/state/settings';
 import { carriedInto } from '@/lib/rollover';
 import { useNow } from '@/lib/use-now';
+import { useSettings } from '@/state/settings';
 import { useStore } from '@/state/store';
 
 type Sent = { month: string; keys: string[] };
 type Hit = { key: string; id: string; level: 80 | 100; spent: number; limit: number };
-
 /**
  * Renders nothing. Keeps phone notifications in step with the data:
  * budget alerts the first time a budget passes 80% or 100% in a month,
@@ -35,12 +36,15 @@ type Hit = { key: string; id: string; level: 80 | 100; spent: number; limit: num
  */
 export function NotificationsBridge() {
   const db = useSQLiteContext();
+  const { onboarded, budgetAlerts, billReminders, dailyReminder, reminderHour, smartCheckups, quietHoursEnabled, quietHoursStart, quietHoursEnd } = useSettings();
   const { loaded, txs, budgets, monthlyBudget, rollover, recurringRules } = useStore();
-  const { onboarded, budgetAlerts, billReminders, dailyReminder, reminderHour } = useSettings();
   // Show the system prompt at most once per launch; Settings can ask again.
   const asked = useRef(false);
-  // Runs one job at a time, so two quick saves can't both send the same alert.
   const queue = useRef(Promise.resolve());
+  const quietHours = useMemo<QuietHours>(
+    () => ({ enabled: quietHoursEnabled, start: quietHoursStart, end: quietHoursEnd }),
+    [quietHoursEnabled, quietHoursStart, quietHoursEnd],
+  );
 
   const allowed = async () => {
     const ok = await notificationPermission(!asked.current);
@@ -53,7 +57,7 @@ export function NotificationsBridge() {
     if (!notificationsSupported || !onboarded) return;
     const open = (n: Notifications.Notification) => {
       const kind = (n.request.content.data as { kind?: NotifyKind } | null)?.kind;
-      if (kind && kind in NOTIFY_ROUTE) router.push(NOTIFY_ROUTE[kind]);
+      if (kind && kind in NOTIFY_ROUTE) router.push(NOTIFY_ROUTE[kind] as never);
       Notifications.clearLastNotificationResponse();
     };
     const last = Notifications.getLastNotificationResponse();
@@ -101,17 +105,17 @@ export function NotificationsBridge() {
   useEffect(() => {
     if (!notificationsSupported || !loaded || !onboarded) return;
     queue.current = queue.current
-      .then(async () => scheduleDailyReminders(dailyReminder && (await allowed()), reminderHour, loggedToday))
+      .then(async () => scheduleDailyReminders(dailyReminder && (await allowed()), reminderHour, loggedToday, quietHours))
       .catch((e) => console.warn('Could not schedule daily reminders', e));
-  }, [loaded, onboarded, dailyReminder, reminderHour, loggedToday]);
+  }, [loaded, onboarded, dailyReminder, reminderHour, loggedToday, quietHours]);
 
   useEffect(() => {
     if (!notificationsSupported || !loaded || !onboarded) return;
     const due = recurringRules.some((r) => r.active && r.type === 'expense');
     queue.current = queue.current
-      .then(async () => scheduleBillReminders(recurringRules, billReminders && due && (await allowed())))
+      .then(async () => scheduleBillReminders(recurringRules, billReminders && due && (await allowed()), quietHours))
       .catch((e) => console.warn('Could not schedule bill reminders', e));
-  }, [loaded, onboarded, recurringRules, billReminders]);
+  }, [loaded, onboarded, recurringRules, billReminders, quietHours]);
 
   useEffect(() => {
     if (!notificationsSupported || !loaded || !onboarded || !budgetAlerts) return;
@@ -146,17 +150,75 @@ export function NotificationsBridge() {
         // Passing 100% in one go says enough; skip its 80% alert.
         const show = fresh.filter((h) => !(h.level === 80 && fresh.some((o) => o.id === h.id && o.level === 100)));
         if (show.length > 3) {
-          await notifyNow('A few budgets want a word 👀', `${show.length} of them passed 80% this month.`);
+          await notifyNow('A few budgets want a word 👀', `${show.length} of them passed 80% this month.`, 'budget', quietHours);
           return;
         }
         for (const h of show) {
           const { title, body } = budgetAlertText(h.id, h.level, h.spent, h.limit, month);
-          await notifyNow(title, body);
+          await notifyNow(title, body, 'budget', quietHours);
         }
       })
       .catch((e) => console.warn('Could not send budget alert', e));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [loaded, onboarded, budgetAlerts, txs, budgets, monthlyBudget, rollover]);
+
+  useEffect(() => {
+    if (!notificationsSupported || !loaded || !onboarded || !smartCheckups) return;
+    let active = true;
+    const check = async () => {
+      try {
+        const row = await db.getFirstAsync<{ value: string }>('SELECT value FROM settings WHERE key = ?', 'smartCheckupState');
+        let history: { lastCheckedAt: number; lastNotifiedAt: number; fingerprint: string } = {
+          lastCheckedAt: 0,
+          lastNotifiedAt: 0,
+          fingerprint: '',
+        };
+        try {
+          if (row) history = { ...history, ...(JSON.parse(row.value) as Partial<typeof history>) };
+        } catch {
+          // A damaged checkup throttle is safe to reset; transaction data is not affected.
+        }
+
+        const now = Date.now();
+        const recentCount = txs.filter((tx) => tx.type === 'expense' && now - new Date(tx.date).getTime() <= 7 * 86400000).length;
+        const interval = recentCount >= 12 ? 12 * 3600000 : recentCount >= 4 ? 24 * 3600000 : 72 * 3600000;
+        if (now - history.lastCheckedAt < interval) return;
+
+        const budgetWithRollover = monthlyBudget + carriedInto(rollover, txs, new Date(now));
+        const signal = findFinancialCheckup(txs, budgetWithRollover, new Date(now));
+        const notificationCooldown = signal?.severity === 'high' ? 24 * 3600000 : 48 * 3600000;
+        const mayNotify = !!signal
+          && signal.fingerprint !== history.fingerprint
+          && now - history.lastNotifiedAt >= notificationCooldown
+          && await notificationPermission(false);
+
+        if (mayNotify && signal && active) {
+          await notifyNow(signal.title, signal.body, 'checkup', quietHours);
+          history.lastNotifiedAt = now;
+          history.fingerprint = signal.fingerprint;
+        }
+        history.lastCheckedAt = now;
+        if (active) {
+          await db.runAsync(
+            'INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)',
+            'smartCheckupState',
+            JSON.stringify(history),
+          );
+        }
+      } catch (e) {
+        console.warn('Could not evaluate local financial checkup', e);
+      }
+    };
+
+    void check();
+    const sub = AppState.addEventListener('change', (state) => {
+      if (state === 'active') void check();
+    });
+    return () => {
+      active = false;
+      sub.remove();
+    };
+  }, [db, loaded, onboarded, smartCheckups, txs, monthlyBudget, rollover, quietHours]);
 
   return null;
 }

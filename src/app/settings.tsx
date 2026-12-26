@@ -16,7 +16,9 @@ import { useStore } from '@/state/store';
 import { F, useAppTheme } from '@/theme/theme';
 
 const REMINDER_HOURS = [19, 20, 21, 22];
-const hourLabel = (h: number) => `${h % 12 || 12} ${h < 12 ? 'AM' : 'PM'}`;
+const QUIET_START_HOURS = [20, 21, 22, 23];
+const QUIET_END_HOURS = [6, 7, 8, 9];
+const hourLabel = (h: number) => String(h % 12 || 12) + ' ' + (h < 12 ? 'AM' : 'PM');
 
 export default function SettingsScreen() {
   const { colors } = useAppTheme();
@@ -61,7 +63,7 @@ export default function SettingsScreen() {
   };
 
   /** Turning a notification toggle on asks for permission; if refused, the toggle stays off. */
-  const toggleNotify = async (key: 'budgetAlerts' | 'billReminders' | 'dailyReminder', on: boolean) => {
+  const toggleNotify = async (key: 'budgetAlerts' | 'billReminders' | 'dailyReminder' | 'smartCheckups', on: boolean) => {
     if (on && !(await notificationPermission(true))) {
       setNotifDenied(true);
       return;
@@ -122,6 +124,8 @@ export default function SettingsScreen() {
             <DataRow icon="repeat" label="Recurring transactions" onPress={() => router.push('/recurring')} />
             <DataRow icon="pricetags-outline" label="Categories" onPress={() => router.push('/categories')} />
             <DataRow icon="sparkles-outline" label="AI chat" onPress={() => router.push('/ai-setup')} />
+            <DataRow icon="bulb-outline" label="AI memory" onPress={() => router.push('/ai-memory' as never)} />
+            <DataRow icon="time-outline" label="AI activity log" onPress={() => router.push('/ai-activity' as never)} />
             <DataRow icon="flag-outline" label="Savings goals" onPress={() => router.push('/goals')} />
             <DataRow icon="document-text-outline" label="Monthly reports" onPress={() => router.push('/reports')} />
             <DataRow icon="share-outline" label="Export" onPress={() => router.push('/export')} />
@@ -156,6 +160,25 @@ export default function SettingsScreen() {
                   {REMINDER_HOURS.map((h) => (
                     <Chip key={h} label={hourLabel(h)} on={settings.reminderHour === h} onPress={() => settings.set('reminderHour', h)} />
                   ))}
+                </View>
+              ) : null}
+              <ToggleRow icon="sparkles-outline" label="Smart spending checkups" value={settings.smartCheckups} onChange={(v) => toggleNotify('smartCheckups', v)} />
+              <ToggleRow icon="moon-outline" label="Quiet hours" value={settings.quietHoursEnabled} onChange={(v) => settings.set('quietHoursEnabled', v)} />
+              {settings.quietHoursEnabled ? (
+                <View style={{ gap: 8, paddingHorizontal: 16, paddingBottom: 10 }}>
+                  <T variant="caption" color={colors.inkSoft}>Start</T>
+                  <View style={styles.hours}>
+                    {QUIET_START_HOURS.map((h) => (
+                      <Chip key={h} label={hourLabel(h)} on={settings.quietHoursStart === h} onPress={() => settings.set('quietHoursStart', h)} />
+                    ))}
+                  </View>
+                  <T variant="caption" color={colors.inkSoft}>End</T>
+                  <View style={styles.hours}>
+                    {QUIET_END_HOURS.map((h) => (
+                      <Chip key={h} label={hourLabel(h)} on={settings.quietHoursEnd === h} onPress={() => settings.set('quietHoursEnd', h)} />
+                    ))}
+                  </View>
+                  <T variant="caption" color={colors.inkFaint}>Notifications during this window are deferred until it ends.</T>
                 </View>
               ) : null}
             </Card>

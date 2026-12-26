@@ -1,5 +1,5 @@
 import Ionicons from '@expo/vector-icons/Ionicons';
-import { router } from 'expo-router';
+import { router, usePathname } from 'expo-router';
 import { useEffect } from 'react';
 import { BackHandler, Platform, Pressable, StyleSheet, View } from 'react-native';
 import Animated, { interpolate, useAnimatedStyle, useSharedValue, withDelay, withSpring, withTiming } from 'react-native-reanimated';
@@ -46,6 +46,7 @@ const ITEMS: Item[] = [
  */
 export function AddMenu({ open, onChange }: { open: boolean; onChange: (open: boolean) => void }) {
   const { colors, mode } = useAppTheme();
+  const pathname = usePathname();
   const insets = useSafeAreaInsets();
   const dark = mode === 'dark';
   const turn = useSharedValue(0);
@@ -102,7 +103,11 @@ export function AddMenu({ open, onChange }: { open: boolean; onChange: (open: bo
                 open={open}
                 onPress={() => {
                   onChange(false);
-                  item.go();
+                  if (item.label === 'AI chat') {
+                    router.push({ pathname: '/assistant', params: { source: pathname } });
+                  } else {
+                    item.go();
+                  }
                 }}
               />
             ))}

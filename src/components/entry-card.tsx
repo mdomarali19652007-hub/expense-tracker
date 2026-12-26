@@ -77,8 +77,12 @@ export function EntryCardView({
     setOpen(null);
     onChange(entries.filter((_, n) => n !== i));
   };
-  const ready = entries.every((e) => e.tx.amount > 0);
-  const addLabel = many ? `Add all ${entries.length}` : `Add ${entries[0].tx.type}`;
+  const ready = entries.length > 0 && entries.every((entry) =>
+    entry.tx.amount > 0 && (entry.tx.type !== 'transfer' || (!!entry.tx.accountId && !!entry.tx.toAccountId && entry.tx.accountId !== entry.tx.toAccountId)),
+  );
+  const missingTransfer = entries.some((entry) => entry.tx.type === 'transfer'
+    && (!entry.tx.accountId || !entry.tx.toAccountId || entry.tx.accountId === entry.tx.toAccountId));
+  const addLabel = many ? 'Add all ' + entries.length : entries[0] ? 'Add ' + entries[0].tx.type : 'Add';
 
   return (
     <Card style={styles.card}>
@@ -87,13 +91,18 @@ export function EntryCardView({
           {many && open !== i ? (
             <SummaryRow entry={entry} onPress={() => setOpen(i)} />
           ) : (
-            <EntryForm entry={entry} onChange={(e) => set(i, e)} onClose={many ? () => setOpen(null) : undefined} onRemove={many ? () => remove(i) : undefined} />
+            <EntryForm
+              entry={entry}
+              onChange={(e) => set(i, e)}
+              onClose={many ? () => setOpen(null) : undefined}
+              onRemove={many ? () => remove(i) : undefined}
+            />
           )}
         </View>
       ))}
       {ready ? null : (
         <T variant="caption" color={colors.neg} style={{ marginTop: 8 }}>
-          Enter an amount above zero.
+          {missingTransfer ? 'Choose two different accounts for each transfer before adding.' : 'Enter an amount above zero.'}
         </T>
       )}
       <View style={styles.buttons}>
@@ -117,7 +126,7 @@ export function EntryCardView({
   );
 }
 
-/** One line per entry when there are several; tapping it opens its form. */
+
 function SummaryRow({ entry: { tx, repeat }, onPress }: { entry: AiEntry; onPress: () => void }) {
   const { colors } = useAppTheme();
   const { accounts } = useStore();

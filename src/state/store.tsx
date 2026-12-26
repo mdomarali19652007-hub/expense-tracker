@@ -35,6 +35,7 @@ type Action =
   | { type: 'loadError'; message: string }
   | { type: 'add'; tx: Omit<Tx, 'id'>; id: string }
   | { type: 'remove'; id: string }
+  | { type: 'restoreTransaction'; tx: Tx; recurringRules: RecurringRule[] }
   | { type: 'update'; id: string; patch: Partial<Omit<Tx, 'id'>> }
   | { type: 'limits'; budgets: Record<ExpenseCategoryId, number>; split: Split }
   | { type: 'monthlyBudget'; total: number; rollover: Rollover | null; budgets: Record<ExpenseCategoryId, number>; split: Split }
@@ -81,6 +82,12 @@ function reducer(state: State, action: Action): State {
         txs: state.txs.filter((t) => t.id !== action.id),
         recurringRules: state.recurringRules.map((r) => (r.sourceId === action.id ? { ...r, active: false } : r)),
       };
+    case 'restoreTransaction':
+      return {
+        ...state,
+        txs: [action.tx, ...state.txs.filter((tx) => tx.id !== action.tx.id)].sort((a, b) => b.date.localeCompare(a.date)),
+        recurringRules: state.recurringRules.map((rule) => action.recurringRules.find((saved) => saved.id === rule.id) ?? rule),
+      };
     case 'update':
       return { ...state, txs: state.txs.map((t) => (t.id === action.id ? { ...t, ...action.patch } : t)).sort((a, b) => b.date.localeCompare(a.date)) };
     case 'monthlyBudget':
@@ -103,12 +110,12 @@ function reducer(state: State, action: Action): State {
       return { ...state, recurringRules: state.recurringRules.map((r) => r.id === action.id ? { ...r, active: false } : r) };
   }
 }
-
 type StoreValue = State & {
   add: (tx: Omit<Tx, 'id'>) => string;
   remove: (id: string) => void;
   /** Waits for SQLite before updating state; used when an action must report a confirmed delete. */
   removeAndWait: (id: string) => Promise<void>;
+  restoreTransaction: (tx: Tx, recurringRules: RecurringRule[]) => Promise<void>;
   update: (id: string, patch: Partial<Omit<Tx, 'id'>>) => void;
   /** Saves these limits together, and the split they make. The monthly budget stays as it is. */
   saveLimits: (limits: Record<ExpenseCategoryId, number>) => Promise<void>;
@@ -129,14 +136,13 @@ type StoreValue = State & {
   retryLoad: () => Promise<void>;
   begin: (data: 'keep' | 'fresh' | 'sample', budgets: Record<ExpenseCategoryId, number>) => Promise<void>;
   saveCategory: (data: { id?: string; label: string; icon: IconName; color: string; kind: CategoryKind }) => Promise<void>;
-  /** Moves the category's transactions and schedules to `moveTo` (same kind), then deletes it. Keeps the last of each kind. */
+  /** Moves a category's transactions and schedules to a fallback category, then deletes it. Keeps the last of each kind. */
   deleteCategory: (id: string, moveTo: string) => Promise<void>;
-  saveGoal: (data: Omit<Goal, 'id' | 'createdAt' | 'saved'> & { id?: string; saved?: number }) => Promise<void>;
+  saveGoal: (data: Omit<Goal, 'id' | 'createdAt' | 'saved'> & { id?: string; saved?: number }) => Promise<string>;
   /** Adds (or, with a negative amount, takes out) money from a goal. */
   contribute: (id: string, amount: number) => Promise<void>;
   deleteGoal: (id: string) => Promise<void>;
 };
-
 const StoreCtx = createContext<StoreValue | null>(null);
 
 /** Ids are time-based for readable sorting; the random tail keeps two made in one millisecond apart. */
@@ -196,6 +202,11 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       await deleteTx(db, id);
       dispatch({ type: 'remove', id });
     },
+    restoreTransaction: async (tx, recurringRules) => {
+      await insertTx(db, tx);
+      for (const rule of recurringRules) await setRecurringActive(db, rule.id, rule.active);
+      dispatch({ type: 'restoreTransaction', tx, recurringRules });
+    },
     update: (id, patch) => {
       const current = state.txs.find((t) => t.id === id);
       dispatch({ type: 'update', id, patch });
@@ -249,7 +260,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       while (firstDue <= anchor) firstDue = nextOccurrence(firstDue, frequency);
       const rule: RecurringRule = {
         id: newId('rule'), sourceId: tx.id, title: tx.title, amount: tx.amount, category: tx.category,
-        type: tx.type, method: tx.method, accountId: tx.accountId ?? (tx.method === 'cash' ? 'account-cash' : tx.method === 'card' ? 'account-card' : 'account-bank'),
+        type: tx.type, method: tx.method,
+        accountId: tx.accountId ?? (tx.method === 'cash' ? 'account-cash' : tx.method === 'card' ? 'account-card' : 'account-bank'),
         note: tx.note, frequency, nextDate: firstDue.toISOString(), active: true,
       };
       await insertRecurringRule(db, rule);
@@ -269,38 +281,31 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     },
     eraseAll: async () => {
       await replaceAllData(db, []);
-      const data = await loadAll(db);
-      load(data);
+      load(await loadAll(db));
     },
     retryLoad: async () => {
       try {
-        const data = await loadAll(db);
-        load(data);
+        load(await loadAll(db));
       } catch (e) {
         console.warn('Could not retry data load', e);
         dispatch({ type: 'loadError', message: 'Still unable to load your data. Please try again.' });
       }
     },
     loadSample: async () => {
-      const txs = buildSeed();
-      await replaceAllData(db, txs);
-      const data = await loadAll(db);
-      load(data);
+      await replaceAllData(db, buildSeed());
+      load(await loadAll(db));
     },
     begin: async (data, budgets) => {
       if (data === 'keep') {
         await replaceBudgets(db, budgets);
       } else {
-        const txs = data === 'sample' ? buildSeed() : [];
-        await replaceAllData(db, txs, budgets);
+        await replaceAllData(db, data === 'sample' ? buildSeed() : [], budgets);
       }
-      const next = await loadAll(db);
-      load(next);
+      load(await loadAll(db));
     },
     saveCategory: async ({ id, ...data }) => {
       const category: Category = { id: id ?? newId('cat'), ...data, custom: !id || !isBuiltIn(id) };
       await insertCategory(db, category);
-      // A built-in has no saved row until its first edit.
       const exists = state.categories.some((c) => c.id === category.id);
       const categories = exists
         ? state.categories.map((c) => (c.id === category.id ? category : c))
@@ -338,6 +343,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       };
       await upsertGoal(db, goal);
       dispatch({ type: 'goals', goals: current ? state.goals.map((g) => (g.id === id ? goal : g)) : [...state.goals, goal] });
+      return goal.id;
     },
     contribute: async (id, amount) => {
       const current = state.goals.find((g) => g.id === id);

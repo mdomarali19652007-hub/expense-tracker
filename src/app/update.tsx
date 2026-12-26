@@ -30,7 +30,14 @@ export default function UpdateScreen() {
     }
   }, []);
 
-  useEffect(() => { void check(); }, [check]);
+  useEffect(() => {
+    let active = true;
+    fetchLatestAppUpdate()
+      .then((latest) => { if (active) { setUpdate(latest); setError(''); } })
+      .catch((e) => { if (active) setError(e instanceof Error ? e.message : 'Could not check for updates.'); })
+      .finally(() => { if (active) setChecking(false); });
+    return () => { active = false; };
+  }, []);
 
   const install = async () => {
     if (!update || downloading) return;

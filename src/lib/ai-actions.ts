@@ -3,6 +3,20 @@ import type { AiAction, AiContext } from './ai-entry';
 import { accountBalance, between, periodRange, sum, type Tx } from './stats';
 import { money } from './format';
 import { carriedInto } from './rollover';
+const OLDER_HISTORY_DAYS = 90;
+/** Ask before a local read can search beyond the recent window. */
+export function requiresOlderHistory(action: AiAction, now = new Date()) {
+  if (['account_balance', 'delete_transaction'].includes(action.type)) return true;
+  if (['monthly_summary', 'top_expenses', 'find_transactions'].includes(action.type) && action.period === 'all') return true;
+  if (action.date) {
+    const date = new Date(action.date + 'T00:00:00');
+    const cutoff = new Date(now);
+    cutoff.setDate(cutoff.getDate() - OLDER_HISTORY_DAYS);
+    if (Number.isFinite(date.getTime()) && date < cutoff) return true;
+  }
+  return false;
+}
+
 
 function periodTransactions(ctx: AiContext, period: AiAction['period']) {
   if (period === 'all') return ctx.transactions;

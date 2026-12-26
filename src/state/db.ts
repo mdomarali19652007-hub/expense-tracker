@@ -8,7 +8,7 @@ import { isBuiltIn, type Category, type CategoryId, type ExpenseCategoryId, type
 import { SEED_BUDGETS } from './seed';
 
 export const DB_NAME = 'tally.db';
-const DB_VERSION = 3;
+const DB_VERSION = 7;
 
 const DEFAULT_ACCOUNTS: Account[] = [
   { id: 'account-cash', name: 'Cash', type: 'cash', openingBalance: 0, createdAt: '2026-01-01T00:00:00.000Z' },
@@ -114,6 +114,58 @@ export async function migrate(db: SQLiteDatabase) {
       );
     `);
     version = 3;
+  }
+  if (version === 3) {
+    await db.execAsync(`
+      CREATE TABLE IF NOT EXISTS ai_memories (
+        id TEXT PRIMARY KEY NOT NULL,
+        ciphertext TEXT NOT NULL,
+        source TEXT NOT NULL DEFAULT 'ai',
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS ai_memories_updated ON ai_memories (updated_at DESC);
+    `);
+    version = 4;
+  }
+
+  if (version === 4) {
+    await db.execAsync(`
+      CREATE TABLE IF NOT EXISTS ai_task_queue (
+        id TEXT PRIMARY KEY NOT NULL,
+        ciphertext TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS ai_task_queue_created ON ai_task_queue (created_at ASC);
+    `);
+    version = 5;
+  }
+  if (version === 5) {
+    await db.execAsync(`
+      CREATE TABLE IF NOT EXISTS ai_activity_logs (
+        id TEXT PRIMARY KEY NOT NULL,
+        ciphertext TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS ai_activity_created ON ai_activity_logs (created_at DESC);
+    `);
+    version = 6;
+  }
+
+  if (version === 6) {
+    await db.execAsync(`
+      CREATE TABLE ai_activity_logs_v7 (
+        sequence INTEGER PRIMARY KEY AUTOINCREMENT,
+        id TEXT NOT NULL UNIQUE,
+        ciphertext TEXT NOT NULL
+      );
+      INSERT INTO ai_activity_logs_v7 (id, ciphertext)
+        SELECT id, ciphertext FROM ai_activity_logs ORDER BY created_at ASC;
+      DROP TABLE ai_activity_logs;
+      ALTER TABLE ai_activity_logs_v7 RENAME TO ai_activity_logs;
+    `);
+    version = 7;
   }
 
   await db.execAsync(`PRAGMA user_version = ${DB_VERSION}`);

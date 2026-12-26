@@ -23,6 +23,16 @@ export type Settings = {
   /** Ask for the PIN (or fingerprint) on open. The PIN itself lives in SecureStore. */
   lock: boolean;
   lockBiometric: boolean;
+  /** Whether the AI may use encrypted, on-device memory between chats. */
+  aiMemoryEnabled: boolean;
+  /** Local adaptive spending checkups and anomaly notifications. */
+  smartCheckups: boolean;
+  /** Defer local notifications during the selected quiet window. */
+  quietHoursEnabled: boolean;
+  quietHoursStart: number;
+  quietHoursEnd: number;
+  /** AI activity-log retention in days. Zero means keep until manually cleared. */
+  aiLogRetentionDays: 0 | 30 | 90 | 365;
 };
 
 const DEFAULTS: Settings = {
@@ -36,9 +46,15 @@ const DEFAULTS: Settings = {
   reminderHour: 21,
   lock: false,
   lockBiometric: false,
+  aiMemoryEnabled: true,
+  smartCheckups: true,
+  quietHoursEnabled: false,
+  quietHoursStart: 22,
+  quietHoursEnd: 8,
+  aiLogRetentionDays: 0,
 };
 
-const FLAGS = ['onboarded', 'budgetAlerts', 'billReminders', 'dailyReminder', 'lock', 'lockBiometric'] as const;
+const FLAGS = ['onboarded', 'budgetAlerts', 'billReminders', 'dailyReminder', 'lock', 'lockBiometric', 'aiMemoryEnabled', 'smartCheckups', 'quietHoursEnabled'] as const;
 
 type SettingsValue = Settings & {
   set: <K extends keyof Settings>(key: K, value: Settings[K]) => void;
@@ -67,8 +83,19 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
         const h = Number(r.value);
         if (Number.isInteger(h) && h >= 0 && h < 24) next.reminderHour = h;
       }
-      if ((FLAGS as readonly string[]).includes(r.key)) next[r.key as (typeof FLAGS)[number]] = r.value === 'true';
+      if (r.key === 'quietHoursStart' || r.key === 'quietHoursEnd') {
+        const h = Number(r.value);
+        if (Number.isInteger(h) && h >= 0 && h < 24) {
+          if (r.key === 'quietHoursStart') next.quietHoursStart = h;
+          else next.quietHoursEnd = h;
+        }
+      }
+      if (r.key === 'aiLogRetentionDays') {
+        const days = Number(r.value);
+        if (days === 0 || days === 30 || days === 90 || days === 365) next.aiLogRetentionDays = days;
+      }
       if (r.key === 'theme' && (r.value === 'light' || r.value === 'dark' || r.value === 'system')) next.theme = r.value;
+      if ((FLAGS as readonly string[]).includes(r.key)) next[r.key as (typeof FLAGS)[number]] = r.value === 'true';
     }
     setCurrency(next.currency);
     return next;
