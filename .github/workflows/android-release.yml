@@ -1,0 +1,95 @@
+name: Android release
+
+on:
+  push:
+    branches: [master]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: tally-android-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+      TALLY_BUILD_NUMBER: ${{ github.run_number }}
+      TALLY_BUILD_ATTEMPT: ${{ github.run_attempt }}
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Type-check and lint
+        run: |
+          npx tsc --noEmit
+          npm run lint
+
+      - name: Check EAS authentication
+        run: |
+          if [ -z "$EXPO_TOKEN" ]; then
+            echo "::error::Add EXPO_TOKEN as a repository Actions secret before running Android releases."
+            exit 1
+          fi
+
+      - name: Build signed Android APK with EAS
+        run: npx eas-cli@latest build --platform android --profile preview --non-interactive --wait --json > "$RUNNER_TEMP/eas-build.json"
+
+      - name: Download and verify APK
+        id: apk
+        run: |
+          APK_URL="$(node -e 'const fs=require("node:fs"); const raw=JSON.parse(fs.readFileSync(process.argv[1],"utf8")); const builds=Array.isArray(raw)?raw:[raw]; const build=builds.findLast((item)=>item?.artifacts?.applicationArchiveUrl); if(!build) process.exit(2); process.stdout.write(build.artifacts.applicationArchiveUrl);' "$RUNNER_TEMP/eas-build.json")"
+          curl --fail --location --retry 3 "$APK_URL" --output "$RUNNER_TEMP/Tally.apk"
+          test "$(stat -c%s "$RUNNER_TEMP/Tally.apk")" -gt 524288
+          unzip -tq "$RUNNER_TEMP/Tally.apk"
+          echo "apk_url=$APK_URL" >> "$GITHUB_OUTPUT"
+
+      - name: Prepare release manifest
+        id: release
+        run: |
+          APP_VERSION="$(node -p 'require("./app.json").expo.version')"
+          ANDROID_VERSION_CODE=$((100000 + GITHUB_RUN_NUMBER * 100 + GITHUB_RUN_ATTEMPT))
+          TAG="tally-build-${GITHUB_RUN_NUMBER}-${GITHUB_RUN_ATTEMPT}"
+          APK_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/Tally.apk"
+          RELEASE_URL="https://github.com/${GITHUB_REPOSITORY}/releases/tag/${TAG}"
+          SHA256="$(sha256sum "$RUNNER_TEMP/Tally.apk" | cut -d ' ' -f 1)"
+          PUBLISHED_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          jq -n \
+            --arg version "$APP_VERSION" \
+            --argjson buildNumber "$GITHUB_RUN_NUMBER" \
+            --argjson androidVersionCode "$ANDROID_VERSION_CODE" \
+            --arg apkUrl "$APK_URL" \
+            --arg releaseUrl "$RELEASE_URL" \
+            --arg sha256 "$SHA256" \
+            --arg publishedAt "$PUBLISHED_AT" \
+            '{version:$version,buildNumber:$buildNumber,androidVersionCode:$androidVersionCode,apkUrl:$apkUrl,releaseUrl:$releaseUrl,sha256:$sha256,publishedAt:$publishedAt}' \
+            > "$RUNNER_TEMP/update.json"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "version=$APP_VERSION" >> "$GITHUB_OUTPUT"
+          echo "version_code=$ANDROID_VERSION_CODE" >> "$GITHUB_OUTPUT"
+
+      - name: Publish latest GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          printf 'Successful Android CI build %s. Install from inside Tally using the in-app update screen.\n' "${GITHUB_RUN_NUMBER}" > "$RUNNER_TEMP/release-notes.md"
+          gh release create "${{ steps.release.outputs.tag }}" \
+            "$RUNNER_TEMP/Tally.apk#Tally.apk" \
+            "$RUNNER_TEMP/update.json#update.json" \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "Tally ${{ steps.release.outputs.version }} (build ${{ github.run_number }})" \
+            --notes-file "$RUNNER_TEMP/release-notes.md" \
+            --latest

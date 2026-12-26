@@ -82,6 +82,7 @@ function Shell() {
             <Stack.Screen name="goal-form" options={{ presentation: 'modal' }} />
             <Stack.Screen name="reports" options={{ animation: 'slide_from_right' }} />
             <Stack.Screen name="export" options={{ presentation: 'modal' }} />
+            <Stack.Screen name="update" options={{ presentation: 'modal' }} />
             <Stack.Screen name="lock-setup" options={{ presentation: 'modal' }} />
           </Stack.Protected>
           <Stack.Protected guard={!onboarded}>

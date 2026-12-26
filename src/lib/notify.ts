@@ -51,14 +51,36 @@ export async function notificationPermission(ask: boolean) {
   }
 }
 
-export type NotifyKind = 'budget' | 'bill' | 'daily';
+export type NotifyKind = 'budget' | 'bill' | 'daily' | 'app_update';
 
 /** Where tapping each kind of notification lands. */
-export const NOTIFY_ROUTE: Record<NotifyKind, '/budgets' | '/recurring' | '/add'> = {
+export const NOTIFY_ROUTE: Record<NotifyKind, '/budgets' | '/recurring' | '/add' | '/update'> = {
   budget: '/budgets',
   bill: '/recurring',
   daily: '/add',
+  app_update: '/update',
 };
+
+/** Posts an update notice only when Android notification permission is already granted. */
+export async function notifyAppUpdate(buildNumber: number) {
+  if (!(await notificationPermission(false))) return false;
+  if (Platform.OS === 'android') {
+    await Notifications.setNotificationChannelAsync('app-updates', {
+      name: 'App updates',
+      // eslint-disable-next-line import/namespace
+      importance: Notifications.AndroidImportance.HIGH,
+    });
+  }
+  await Notifications.scheduleNotificationAsync({
+    content: {
+      title: 'Tally update available',
+      body: `Build ${buildNumber} is ready. Open Tally to download and install it.`,
+      data: { kind: 'app_update', buildNumber },
+    },
+    trigger: Platform.OS === 'android' ? { channelId: 'app-updates' } : null,
+  });
+  return true;
+}
 
 async function cancelKind(kind: NotifyKind) {
   const scheduled = await Notifications.getAllScheduledNotificationsAsync();

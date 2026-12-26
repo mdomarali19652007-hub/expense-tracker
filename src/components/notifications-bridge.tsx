@@ -1,8 +1,10 @@
 import * as Notifications from 'expo-notifications';
 import { router } from 'expo-router';
 import { useSQLiteContext } from 'expo-sqlite';
+import { AppState } from 'react-native';
 import { useEffect, useRef } from 'react';
 
+import { getUpdateToNotify, markUpdateNotified } from '@/lib/app-updates';
 import { expenseCategories } from '@/lib/categories';
 import {
   budgetAlertText,
@@ -10,6 +12,7 @@ import {
   NOTIFY_ROUTE,
   notificationPermission,
   notificationsSupported,
+  notifyAppUpdate,
   notifyNow,
   scheduleBillReminders,
   scheduleDailyReminders,
@@ -60,6 +63,38 @@ export function NotificationsBridge() {
     });
     return () => sub.remove();
   }, [onboarded]);
+
+  // GitHub Releases is checked on launch/resume and hourly while Tally stays open.
+  // The secure-store throttle limits network checks to one per six hours.
+  useEffect(() => {
+    if (!notificationsSupported || !loaded || !onboarded) return;
+    let alive = true;
+    let checking = false;
+    const check = async () => {
+      if (!alive || checking) return;
+      checking = true;
+      try {
+        const update = await getUpdateToNotify();
+        if (!update || !alive) return;
+        const posted = await notifyAppUpdate(update.buildNumber);
+        if (posted && alive) await markUpdateNotified(update.androidVersionCode);
+      } catch (e) {
+        console.warn('Could not check for Tally updates', e);
+      } finally {
+        checking = false;
+      }
+    };
+    void check();
+    const sub = AppState.addEventListener('change', (state) => {
+      if (state === 'active') void check();
+    });
+    const interval = setInterval(() => void check(), 60 * 60 * 1000);
+    return () => {
+      alive = false;
+      sub.remove();
+      clearInterval(interval);
+    };
+  }, [loaded, onboarded]);
 
   const today = startOfDay(useNow()).getTime();
   const loggedToday = txs.some((t) => new Date(t.date).getTime() >= today && t.type !== 'transfer');

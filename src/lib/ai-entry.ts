@@ -172,13 +172,18 @@ action:
 - When the user asks to add a new expense, income or transfer, use entries and action.type "none".
 
 entries:
+- Account for every distinct money movement mentioned. Do not omit a clearly named merchant charge because a separate transfer needs clarification.
+- A named service charge such as "Google took 600" is an expense for that amount. Use the named payment account when it matches one of the listed accounts; otherwise use the default expense account.
+- A deposit or top-up into one of the person's own accounts is a transfer into that account, not income. If the destination is known but the source is not, return the transfer with account null and to_account set; do not let it block other complete entries.
+- A current or ending account balance is context, not income or spending. If a top-up clears an already-negative balance, do not invent a new purchase expense for the old debt repayment. Keep the top-up as a transfer and merchant charges as expenses.
+- Before returning, check that every explicit purchase, payment, charge and deposit is represented. Combine amounts only when the text clearly describes one combined purchase.
 - Make one entry per separate purchase, payment or transfer. If one total covers several things, make one entry.
 - When they correct or add to entries that are still waiting for approval, return all the waiting entries again with the change made, because the new card replaces the old one. Never return entries that were already added or dismissed, unless they ask for them again.
 - title: short and specific, in the language they used, such as "Lunch at Kacchi Bhai". Leave the amount and date out of it.
 - amount: a plain positive number. Read "2k" as 2000 and "1.5 lakh" as 150000.
 - category: the id that fits best, from the list for that type. Use null for a transfer.
 - date: YYYY-MM-DD. Use today if they don't say. A weekday means the most recent one.
-- account: the id of the account they paid from or received into, or null if they don't say. A transfer needs both account and to_account; otherwise to_account is null.
+- account: For expenses or income, use the account they paid from or received into. For transfers, account is the source and to_account is the destination. If only the destination is known, set account to null and keep to_account; if only the source is known, keep account and set to_account to null. The app will ask for the missing account.
 - repeat: only when they say it repeats, otherwise "none".
 - note: extra detail worth keeping that isn't in the title, otherwise null.
 
@@ -234,6 +239,7 @@ export function toReply(raw: unknown, ctx: AiContext): AiReply {
   if ((type === 'find_transactions' || type === 'delete_transaction') && !action.query) return ask('What transaction should I look for?');
 
   const entries: AiEntry[] = [];
+  const unresolvedTransfers: string[] = [];
   for (const e of data.entries as Record<string, unknown>[]) {
     const type = e.type as TxType;
     const amount = Math.round(Number(e.amount) * 10 ** ctx.decimals) / 10 ** ctx.decimals;
@@ -253,7 +259,12 @@ export function toReply(raw: unknown, ctx: AiContext): AiReply {
 
     if (type === 'transfer') {
       const to = ctx.accounts.find((a) => a.id === e.to_account);
-      if (!account || !to || account.id === to.id) return ask('Which account did the money leave, and which one did it go to?');
+      if (!account || !to || account.id === to.id) {
+        if (!account && to) unresolvedTransfers.push(`Which account funded the transfer into ${to.name}?`);
+        else if (account && !to) unresolvedTransfers.push(`Which account received the transfer from ${account.name}?`);
+        else unresolvedTransfers.push('Which two accounts did this transfer move between?');
+        continue;
+      }
       if (repeat) text = `${text} Transfers can’t repeat yet, so this one is a single entry.`.trim();
       repeat = null;
       entries.push({
@@ -276,6 +287,7 @@ export function toReply(raw: unknown, ctx: AiContext): AiReply {
       },
     });
   }
+  if (unresolvedTransfers.length) text = [text, ...unresolvedTransfers].filter(Boolean).join('\n\n');
   if (entries.length && action.type !== 'none') return ask('I can prepare a transaction or another app action at a time. Which should I do first?');
   return { text, entries, action };
 }

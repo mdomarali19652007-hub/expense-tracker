@@ -76,14 +76,21 @@ Your records stay on your phone. No ads, no account, no subscription.
 
 ## Privacy
 
-The app connects to one outside service, and only if you turn it on.
+Tally contacts outside services only for AI chat and automatic update checks.
 
 | When | What is sent | Where |
 |---|---|---|
 | You use the AI chat | Your recent chat messages and photos, plus the names of your categories and accounts | [Groq](https://groq.com), which runs the AI |
-| You use anything else | Nothing | Nowhere |
+| Tally checks for app updates | A request for the public release manifest; no account or transaction data | [GitHub Releases](https://github.com/mdomarali19652007-hub/expense-tracker/releases) |
+| You use the rest of Tally | Nothing | Nowhere |
 
-Your stored transaction history, balances, budgets and savings goals are never sent. Answers calculated from those records stay local and are redacted from later AI chat context. The AI chat uses your own free Groq key, which is kept in the phone's secure storage and left out of backups.
+Your stored transaction history, balances, budgets and savings goals are never sent. Tally checks GitHub for updates when opened or brought back to the foreground, no more than once every six hours. Answers calculated from local records stay on the phone and are redacted from later AI chat context. The AI chat uses your own free Groq key, which is kept in the phone's secure storage and left out of backups.
+
+## Automatic Android updates
+
+Every successful push build on `master` runs the Android release workflow. It checks the code, builds a signed APK with EAS Build, and publishes `Tally.apk` plus an update manifest as the latest GitHub Release. Tally checks the manifest when opened or resumed and posts a notification when a newer build is available. Open that notification to download the APK inside Tally; Android then shows its normal install confirmation. Updates are never installed silently.
+
+Before enabling the workflow, add an `EXPO_TOKEN` repository Actions secret and configure EAS Android credentials. The signing certificate **must match the certificate used by the Tally APK already installed on each phone**, or Android will reject an in-place update. Keep the existing signing keystore safe.
 
 ## Quick start
 
