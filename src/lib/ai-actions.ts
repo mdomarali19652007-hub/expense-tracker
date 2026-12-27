@@ -246,9 +246,9 @@ export function runAiReadAction(action: AiAction, ctx: AiContext): string {
 export function describePendingAction(action: AiAction, target?: Tx) {
   switch (action.type) {
     case 'set_monthly_budget':
-      return `Set your monthly budget to ${money(action.amount ?? 0)}?`;
+      return action.amount ? `Set your monthly budget to ${money(action.amount)}?` : 'Remove your monthly budget? Your category limits stay.';
     case 'set_category_budget':
-      return `Set the ${categoryOf(action.category ?? '').label} limit to ${money(action.amount ?? 0)}?`;
+      return action.amount ? `Set the ${categoryOf(action.category ?? '').label} limit to ${money(action.amount)}?` : `Remove the ${categoryOf(action.category ?? '').label} limit?`;
     case 'create_goal':
       return `Create “${action.name}” with a target of ${money(action.amount ?? 0)}${action.deadline ? ` by ${action.deadline}` : ''}?`;
     case 'delete_transaction':

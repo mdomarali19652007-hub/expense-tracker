@@ -12,6 +12,8 @@ import { useStore } from '@/state/store';
 import { useAppTheme } from '@/theme/theme';
 
 const AMBER = '#D99A36';
+/** Shows the small units only when there are some, so a limit of 0.50 never reads as 0. */
+const whole = (n: number) => money(n, { cents: !Number.isInteger(n) });
 
 /** Categories at 80% or more of this month's limit, worst first. */
 export function useBudgetWarnings() {
@@ -44,7 +46,7 @@ export function BudgetWarning({ link = false }: { link?: boolean }) {
           {budgetTitle(w.category.id, w.category.label, over ? 100 : 80, keepsName(w.category.id), `${w.category.id}${now.getFullYear()}-${now.getMonth() + 1}`)}
         </T>
         <T variant="caption" color={colors.inkSoft}>
-          {money(w.spent, { cents: false })} of {money(w.limit, { cents: false })} ({Math.round((w.spent / w.limit) * 100)}%)
+          {whole(w.spent)} of {whole(w.limit)}{w.spent > w.limit ? `, ${whole(w.spent - w.limit)} over` : ` (${Math.round((w.spent / w.limit) * 100)}%)`}
           {warnings.length > 1 ? ` · ${warnings.length - 1} more ${warnings.length === 2 ? 'needs' : 'need'} a look` : ''}
         </T>
       </View>

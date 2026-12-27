@@ -82,9 +82,9 @@ export default function Budgets() {
         <View style={styles.row}>
           <View>
             <T variant="caption" color={colors.inkSoft}>
-              {total ? 'Left to spend' : 'Spent this month'}
+              {!total ? 'Spent this month' : spent > total ? 'Over budget' : 'Left to spend'}
             </T>
-            <Money value={total ? Math.max(total - spent, 0) : spent} size={36} />
+            <Money value={total ? Math.abs(total - spent) : spent} size={36} />
           </View>
           {budgeted.length ? (
             <View style={[styles.pill, { backgroundColor: colors.surfaceAlt }]}>
@@ -210,7 +210,7 @@ export default function Budgets() {
         <AmountSheet
           title="Monthly budget"
           initial={budget}
-          allowZero={false}
+          removeLabel={budget ? 'Remove budget' : undefined}
           onSubmit={changeBudget}
           onClose={() => setEditing(false)}
         />
@@ -219,9 +219,9 @@ export default function Budgets() {
         visible={!!pending}
         calm
         icon="pie-chart"
-        title="Update your limits too?"
-        message={`Your budget becomes ${money(pending?.total ?? 0)}. Here are your limits in the same split.`}
-        confirmLabel="Update limits"
+        title={pending?.total ? 'Update your limits too?' : 'Clear your limits too?'}
+        message={pending?.total ? `Your budget becomes ${money(pending.total)}. Here are your limits in the same split.` : 'Your monthly budget goes away. Category limits can stay on without it.'}
+        confirmLabel={pending?.total ? 'Update limits' : 'Clear limits'}
         cancelLabel="Keep my limits"
         onConfirm={() => settle(true)}
         onCancel={() => settle(false)}

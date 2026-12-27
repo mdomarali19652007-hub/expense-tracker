@@ -26,7 +26,7 @@ export default function Home() {
   const spent = sum(monthTx, 'expense');
   const used = totalBudget ? spent / totalBudget : 0;
   const daysLeft = daysInMonth(now) - now.getDate() + 1;
-  const left = Math.max(totalBudget - spent, 0);
+  const left = totalBudget - spent;
 
   const weekStart = addDays(startOfDay(now), -6);
   const week = dailySeries(txs, weekStart, 7);
@@ -78,7 +78,7 @@ export default function Home() {
 
           {totalBudget ? (
             <T variant="caption" color={colors.inkSoft}>
-              {money(left, { cents: false })} left · {daysLeft} {daysLeft === 1 ? 'day' : 'days'} to go
+              {money(Math.abs(left), { cents: false })} {left < 0 ? 'over budget' : 'left'} · {daysLeft} {daysLeft === 1 ? 'day' : 'days'} to go
             </T>
           ) : (
             <PressScale onPress={() => router.navigate('/budgets')} accessibilityRole="button" style={{ alignSelf: 'flex-start', paddingVertical: 6 }}>
