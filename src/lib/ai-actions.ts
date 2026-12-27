@@ -21,7 +21,7 @@ export function requiresOlderHistory(action: AiAction, now = new Date()) {
 }
 
 
-function periodTransactions(ctx: AiContext, period: AiAction['period']) {
+export function periodTransactions(ctx: AiContext, period: AiAction['period']) {
   if (period === 'all') return ctx.transactions;
   const { start, end } = periodRange(period, ctx.now);
   return between(ctx.transactions, start, end);
@@ -44,6 +44,15 @@ function actionScopeLabel(action: AiAction) {
   if (action.startDate && action.endDate) return `${action.startDate} through ${action.endDate}`;
   if (action.date) return action.date;
   return periodLabel(action.period);
+}
+
+function banglaScope(action: AiAction, now: Date) {
+  const start = action.startDate ?? action.date;
+  const end = action.endDate ?? start;
+  if (!start) return action.period === 'week' ? 'গত ৭ দিনে' : action.period === 'all' ? 'সব মিলিয়ে' : 'এই মাসে';
+  if (start !== end) return `${start} থেকে ${end} পর্যন্ত`;
+  if (start === localDateKey(now)) return 'আজ';
+  return start === localDateKey(new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1)) ? 'গতকাল' : `${start} তারিখে`;
 }
 
 export function findActionMatches(action: AiAction, ctx: AiContext): Tx[] {
@@ -129,6 +138,10 @@ export function runAiReadAction(action: AiAction, ctx: AiContext): string {
         return out;
       }, {})).sort((a, b) => b[1] - a[1])[0];
       const topLine = top ? ` Your biggest category was ${categoryOf(top[0]).label} (${money(top[1])}).` : '';
+      if (/[\u0980-\u09FF]/.test(ctx.requestText ?? '')) {
+        const most = top ? ` সবচেয়ে বেশি ${categoryOf(top[0]).label}: ${money(top[1])}।` : '';
+        return `${banglaScope(action, ctx.now)} আপনি মোট ${money(expenses)} খরচ করেছেন (${count}টি), আর পেয়েছেন ${money(income)}।${most}`;
+      }
       return `For ${actionScopeLabel(action)}, you spent ${money(expenses)} and received ${money(income)}. Net: ${money(income - expenses)} across ${count} expenses.${topLine}`;
     }
     case 'top_expenses': {

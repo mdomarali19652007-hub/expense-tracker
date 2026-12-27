@@ -6,12 +6,14 @@ import { ActivityIndicator, Image, Keyboard, KeyboardAvoidingView, Modal, Platfo
 import Animated, { FadeIn, useAnimatedStyle, useSharedValue, withDelay, withRepeat, withSequence, withTiming } from 'react-native-reanimated';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
+import { AnswerCardView } from '@/components/answer-card';
 import { EntryCardView } from '@/components/entry-card';
 import { PinPad } from '@/components/app-lock';
 import { Backdrop } from '@/components/motion';
 import { PrimaryButton } from '@/components/tx-form';
 import { Card, Chip, IconButton, PressScale, T, tap } from '@/components/ui';
 import { AiError, ask, MAX_TEXT, readyToSave, settleWaitingCards, type AiAction, type AiContext, type AiProgressStage, type AiUndo, type ChatMessage, type EntryCard, type PendingAiAction, type Photo } from '@/lib/ai-entry';
+import { answerCard, matchesCard, type AnswerCard } from '@/lib/ai-answer';
 import { recordAiActivity, type AiActivityInput, type AiActivityOperation } from '@/lib/ai-activity';
 import { describePendingAction, findActionMatches, requiresOlderHistory, runAiReadAction } from '@/lib/ai-actions';
 import { readAiKey } from '@/lib/ai-key';
@@ -26,7 +28,7 @@ import { resolveLocalAiRequest } from '@/lib/ai-intent';
 import { queuedTaskNeedsChatMessage, shouldQueueAiFailure } from '@/lib/ai-offline-policy';
 import { categorizeFromRules, parseAutomationRules } from '@/lib/automation-rules';
 import { chatNow, setChat, useChat } from '@/lib/chat';
-import { currencyCode, currencyDecimals, money } from '@/lib/format';
+import { currencyCode, currencyDecimals } from '@/lib/format';
 import { getPhoto, PhotoError, recoverPhoto } from '@/lib/photo';
 import { useSettings } from '@/state/settings';
 import { useStore } from '@/state/store';
@@ -199,9 +201,8 @@ export default function Assistant() {
             setAction(id, { status: 'dismissed', requiresHistoryPermission: false });
             setChat([...chatNow(), { id: newId(), from: 'ai', text: 'I could not find a matching transaction in your local history. Nothing was changed.', localOnly: true }]);
           } else if (matches.length > 1) {
-            const list = matches.slice(0, 6).map((tx) => '• ' + tx.title + ' — ' + money(tx.amount) + ' (' + new Date(tx.date).toLocaleDateString() + ')').join('\n');
             setAction(id, { status: 'dismissed', requiresHistoryPermission: false });
-            setChat([...chatNow(), { id: newId(), from: 'ai', text: 'I found ' + matches.length + ' matches. Please be more specific so I do not delete the wrong one:\n' + list, localOnly: true }]);
+            setChat([...chatNow(), { id: newId(), from: 'ai', text: 'Which one? Tell me the exact name, amount or date so I don’t delete the wrong one.', answer: matchesCard(matches, new Date()), localOnly: true }]);
           } else {
             setAction(id, {
               requiresHistoryPermission: false,
@@ -211,10 +212,11 @@ export default function Assistant() {
             setChat([...chatNow(), { id: newId(), from: 'ai', text: 'I found one matching transaction. Review the details in the card, then confirm separately to delete it.', localOnly: true }]);
           }
         } else {
-          const result = runAiReadAction(action, context());
+          const ctx = context();
+          const answer = answerCard(action, ctx) ?? undefined;
           logAction(action.type, 'completed', 'Local');
           setAction(id, { status: 'done', requiresHistoryPermission: false });
-          setChat([...chatNow(), { id: newId(), from: 'ai', text: result, localOnly: true, localAction: action }]);
+          setChat([...chatNow(), { id: newId(), from: 'ai', text: answer ? '' : runAiReadAction(action, ctx), answer, localOnly: true, localAction: action }]);
         }
         return;
       }
@@ -483,6 +485,7 @@ export default function Assistant() {
 
       let replyText = reply.text;
       let pending: PendingAiAction | undefined;
+      let answer: AnswerCard | undefined;
       let localOnly = !!localResolution;
       const olderHistoryRequired = requiresOlderHistory(reply.action, ctx.now);
       const isReadAction = ['monthly_summary', 'top_expenses', 'account_balance', 'budget_status', 'goal_status', 'find_transactions', 'recurring_insights', 'financial_forecast', 'daily_breakdown', 'category_breakdown', 'category_summary'].includes(reply.action.type);
@@ -496,7 +499,9 @@ export default function Assistant() {
             description: 'This request needs to inspect older or all-time financial records. Allow Tally to search them locally? No transaction details will be sent to the AI provider.',
           };
         } else {
-          replyText = [replyText, runAiReadAction(reply.action, ctx)].filter(Boolean).join('\n\n');
+          answer = answerCard(reply.action, ctx) ?? undefined;
+          // The card says it all; the AI's "let me check" above it is only noise.
+          replyText = answer ? '' : [replyText, runAiReadAction(reply.action, ctx)].filter(Boolean).join('\n\n');
           logAction(reply.action.type, 'completed', 'Local');
         }
       } else if (['set_monthly_budget', 'set_category_budget', 'create_goal', 'delete_transaction'].includes(reply.action.type)) {
@@ -516,7 +521,7 @@ export default function Assistant() {
       const { chat: before, entries } = settleWaitingCards(chatNow(), reply.entries, 'corrects' in reply && reply.corrects);
       setChat([
         ...before,
-        { id: newId(), from: 'ai', text: replyText, card: entries.length ? { entries, status: 'waiting', ids: [] } : undefined, action: pending, localOnly, ...(isReadAction ? { localAction: reply.action } : {}) },
+        { id: newId(), from: 'ai', text: replyText, answer, card: entries.length ? { entries, status: 'waiting', ids: [] } : undefined, action: pending, localOnly, ...(isReadAction ? { localAction: reply.action } : {}) },
       ]);
     } catch (e) {
       if (abort.signal.aborted) return;
@@ -785,6 +790,7 @@ export default function Assistant() {
                         {m.text}
                       </T>
                     ) : null}
+                    {m.answer ? <AnswerCardView answer={m.answer} /> : null}
                     {m.card ? (
                       <EntryCardView
                         card={m.card}

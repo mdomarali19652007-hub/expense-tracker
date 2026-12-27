@@ -68,7 +68,7 @@ test('time periods the phone does not know reach the AI instead of becoming this
 });
 
 test('Bangla and Banglish messages reach the AI', () => {
-  mustReachAi(['ajke rickshaw 60 taka ar cha 20', 'gotokal bazar 1200 taka', 'আজ দুপুরের খাবার ২৫০ টাকা', 'আজ কত টাকা খরচ করেছি?', 'ei mashe koto khoroch holo?', 'beton peyechi 45000', 'food e 300 taka spent today']);
+  mustReachAi(['ajke rickshaw 60 taka ar cha 20', 'gotokal bazar 1200 taka', 'আজ দুপুরের খাবার ২৫০ টাকা', 'আজ ১০০ টাকা খরচ করেছি', 'আজ টাকা খরচ করেছি', 'ajke bazare koto khoroch korbo?', 'beton peyechi 45000', 'food e 300 taka spent today']);
 });
 
 const PERIODS = [
@@ -153,19 +153,18 @@ const settle = (cards, text, entries, corrects) => {
   return { cards: r.chat.filter((m) => m.card).map((m) => m.card.status), entries: r.entries.map((e) => `${e.tx.title} ${e.tx.amount}`) };
 };
 
-test('new entries never remove a card that is still waiting for approval', () => {
+test('new entries join the ones still waiting, so the newest card shows everything', () => {
   const old = waiting('a', item('Bus', 100), item('Shirt', 900));
-  assert.deepEqual(settle([old], 'ajke rickshaw 60 taka ar cha 20', [item('Rickshaw', 60), item('Cha', 20)], false), { cards: ['waiting'], entries: ['Rickshaw 60', 'Cha 20'] });
+  assert.deepEqual(settle([old], 'ajke rickshaw 60 taka ar cha 20', [item('Rickshaw', 60), item('Cha', 20)], false), { cards: ['replaced'], entries: ['Bus 100', 'Shirt 900', 'Rickshaw 60', 'Cha 20'] });
   // Even if the AI wrongly calls it a correction.
-  assert.deepEqual(settle([old], 'rickshaw 60', [item('Rickshaw', 60)], true), { cards: ['waiting'], entries: ['Rickshaw 60'] });
-  assert.deepEqual(settle([waiting('a', item('Lunch', 250))], 'another lunch 250', [item('Lunch', 250)], false), { cards: ['waiting'], entries: ['Lunch 250'] });
+  assert.deepEqual(settle([old], 'rickshaw 60', [item('Rickshaw', 60)], true), { cards: ['replaced'], entries: ['Bus 100', 'Shirt 900', 'Rickshaw 60'] });
+  assert.deepEqual(settle([waiting('a', item('Lunch', 250))], 'another lunch 250', [item('Lunch', 250)], false), { cards: ['replaced'], entries: ['Lunch 250', 'Lunch 250'] });
 });
 
-test('a correction replaces only its own card and keeps entries the AI left out', () => {
+test('a correction changes its entry and keeps the ones the AI left out', () => {
   const a = waiting('a', item('Bus', 100), item('Shirt', 900));
-  const b = waiting('b', item('Cha', 20));
-  assert.deepEqual(settle([a, b], 'make the bus 120', [item('Bus', 120), item('Shirt', 900)], true), { cards: ['replaced', 'waiting'], entries: ['Bus 120', 'Shirt 900'] });
-  assert.deepEqual(settle([a, b], 'make the bus 120', [item('Bus', 120)], true), { cards: ['replaced', 'waiting'], entries: ['Bus 120', 'Shirt 900'] });
+  assert.deepEqual(settle([a], 'make the bus 120', [item('Bus', 120), item('Shirt', 900)], true), { cards: ['replaced'], entries: ['Bus 120', 'Shirt 900'] });
+  assert.deepEqual(settle([a], 'make the bus 120', [item('Bus', 120)], true), { cards: ['replaced'], entries: ['Shirt 900', 'Bus 120'] });
   assert.deepEqual(settle([a], 'remove the shirt', [item('Bus', 100)], true), { cards: ['replaced'], entries: ['Bus 100'] });
 });
 
@@ -218,4 +217,31 @@ test('the assistant knows the update screen and can open it', () => {
   assert.equal(toReply({ reply: 'Opening updates.', entries: [], action, memories: [] }, ctx()).action.screen, 'update');
   assert.match(systemPrompt(ctx()), /Check for updates/);
   mustReachAi(['Where is the update page?', 'Check for updates', 'Is there a new version?']);
+});
+
+test('reported from a phone: lunch, then bus, are approved together', () => {
+  assert.deepEqual(settle([waiting('a', item('Lunch', 250))], 'Bus 40', [item('Bus', 40)], false), { cards: ['replaced'], entries: ['Lunch 250', 'Bus 40'] });
+});
+
+test('reported from a phone: Bangla and Banglish spending questions are answered from saved records', () => {
+  for (const [q, startDate, period] of [
+    ['আজ কত টাকা খরচ করেছি?', '2026-12-27', 'week'], ['আজকে মোট কত খরচ হয়েছে', '2026-12-27', 'week'], ['গতকাল কত খরচ করেছি?', '2026-12-26', 'week'], ['এই মাসে কত টাকা খরচ হলো?', null, 'month'], ['গত মাসে কত খরচ করেছি?', '2026-11-01', 'month'], ['এই মাসে কত আয় করেছি?', null, 'month'],
+    ['ajke koto taka khoroch korechi?', '2026-12-27', 'week'], ['gotokal koto khoroch korsi', '2026-12-26', 'week'], ['ei mashe koto khoroch holo?', null, 'month'], ['goto shoptahe koto khoroch holo?', '2026-12-14', 'month'],
+  ]) {
+    const r = ask(q);
+    assert.ok(r, q);
+    assert.deepEqual([r.action.type, r.action.startDate, r.action.period], ['monthly_summary', startDate, period], q);
+  }
+  const transactions = [tx('1', 'Kacchi', 450, 'food', at(2026, 12, 27))];
+  const q = 'আজ কত টাকা খরচ করেছি?';
+  assert.match(runAiReadAction(ask(q, { transactions }).action, ctx({ transactions, requestText: q })), /^আজ আপনি মোট ৳450 খরচ করেছেন/);
+});
+
+test('reported from a phone: a total the AI works out from the chat is never shown', () => {
+  const none = { type: 'none', screen: null, period: 'month', query: '', account: null, category: null, amount: null, name: '', date: null, deadline: null, start_date: null, end_date: null };
+  const say = (reply, requestText) => toReply({ reply, entries: [], action: none, memories: [] }, ctx({ requestText })).text;
+  assert.doesNotMatch(say('আপনার আজকের নিশ্চিত খরচ এখনো শূন্য, তবে ২৫০ টাকা লাঞ্চ ও ৪০ টাকা বাসের জন্য অপেক্ষমাণ রেকর্ড আছে, মোট ২৯০ টাকা।', 'আজ বাজারে কত টাকা খরচ করেছি?'), /২৯০|শূন্য/);
+  assert.doesNotMatch(say('You spent 290 at Shwapno.', 'How much did I spend at Shwapno?'), /290/);
+  assert.match(say('Aim for about 20% of your income.', 'How much should I spend on food?'), /20%/);
+  assert.match(say('Groceries often take 30% of a budget.', 'Any tips?'), /30%/);
 });
