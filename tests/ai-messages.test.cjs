@@ -212,3 +212,10 @@ test('dates given with an all-time period only need the days they name', () => {
   assert.equal(requiresOlderHistory({ type: 'monthly_summary', period: 'all', date: null, startDate: null, endDate: null }, NOW), true);
   assert.equal(requiresOlderHistory({ type: 'monthly_summary', period: 'all', date: null, startDate: '2025-01-01', endDate: '2025-01-31' }, NOW), true);
 });
+
+test('the assistant knows the update screen and can open it', () => {
+  const action = { type: 'navigate', screen: 'update', period: 'month', query: '', account: null, category: null, amount: null, name: '', date: null, deadline: null, start_date: null, end_date: null };
+  assert.equal(toReply({ reply: 'Opening updates.', entries: [], action, memories: [] }, ctx()).action.screen, 'update');
+  assert.match(systemPrompt(ctx()), /Check for updates/);
+  mustReachAi(['Where is the update page?', 'Check for updates', 'Is there a new version?']);
+});

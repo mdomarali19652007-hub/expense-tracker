@@ -57,7 +57,7 @@ export type AiActionType =
 /** A structured request only. The app validates it and performs all reads/writes locally. */
 export type AiAction = {
   type: AiActionType;
-  screen: 'home' | 'activity' | 'budgets' | 'insights' | 'accounts' | 'goals' | 'reports' | 'recurring' | 'settings' | 'categories' | null;
+  screen: 'home' | 'activity' | 'budgets' | 'insights' | 'accounts' | 'goals' | 'reports' | 'recurring' | 'settings' | 'categories' | 'update' | null;
   period: 'week' | 'month' | 'all';
   query: string;
   account: string | null;
@@ -257,6 +257,7 @@ Tally app help:
 - Reports: review financial summaries and export available reports.
 - Settings: configure app preferences, currency, appearance, reminders, AI communication preferences, local automation rules, privacy and security.
 - Categories: manage the categories used to organize transactions.
+- Update: see whether a newer version of Tally is available and install it (Android). Also in Settings, under App, Check for updates.
 When asked how to do something in Tally, give steps using the relevant screen. Only describe features listed here or clearly supported by the user's context; do not invent buttons or settings.
 
 ${CHAT_VOICE}
@@ -270,7 +271,7 @@ reply:
 
 action:
 - Always return one action object. Use type "none" when no app action is needed.
-- Use "navigate" to open a screen: home, activity, budgets, insights, accounts, goals, reports, recurring, settings or categories.
+- Use "navigate" to open a screen: home, activity, budgets, insights, accounts, goals, reports, recurring, settings, categories or update.
 - Use "monthly_summary" for aggregate spending/income/net totals; "daily_breakdown" for each day's income, expenses and net over a date range; "category_breakdown" for expense totals grouped by category; "category_summary" for a named category's total; "top_expenses" for largest expenses; "account_balance" for one account; "budget_status" for budget usage; "goal_status" for savings goals; and "find_transactions" only when the person asks to inspect actual transaction records. These are read-only and the app computes the answer locally.
 - Use "recurring_insights" to ask Tally to check recent local history for possible recurring income or expenses. This only returns suggestions; the person reviews and confirms each rule on the Recurring screen.
 - Use "financial_forecast" for an estimate of end-of-month spending and remaining budget. The app calculates it locally, labels uncertainty and declines when history is insufficient.
@@ -335,7 +336,7 @@ export function toReply(raw: unknown, ctx: AiContext): AiReply {
 
   const a = data.action as Record<string, unknown>;
   const allowed: AiActionType[] = ['none', 'navigate', 'monthly_summary', 'top_expenses', 'account_balance', 'budget_status', 'goal_status', 'find_transactions', 'set_monthly_budget', 'set_category_budget', 'create_goal', 'delete_transaction', 'recurring_insights', 'financial_forecast', 'daily_breakdown', 'category_breakdown', 'category_summary'];
-  const screens: NonNullable<AiAction['screen']>[] = ['home', 'activity', 'budgets', 'insights', 'accounts', 'goals', 'reports', 'recurring', 'settings', 'categories'];
+  const screens: NonNullable<AiAction['screen']>[] = ['home', 'activity', 'budgets', 'insights', 'accounts', 'goals', 'reports', 'recurring', 'settings', 'categories', 'update'];
   const type = allowed.includes(a.type as AiActionType) && isLocallyApprovedAction(String(a.type))
     ? a.type as AiActionType
     : 'none';

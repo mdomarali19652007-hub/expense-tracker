@@ -36,7 +36,7 @@ const EXAMPLES = ['Lunch 250 and a bus for 40', 'Got my salary, 45k', 'Netflix 1
 const newId = () => `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
 const ACTION_ROUTES: Record<NonNullable<AiAction['screen']>, string> = {
   home: '/', activity: '/activity', budgets: '/budgets', insights: '/insights', accounts: '/accounts',
-  goals: '/goals', reports: '/reports', recurring: '/recurring', settings: '/settings', categories: '/categories',
+  goals: '/goals', reports: '/reports', recurring: '/recurring', settings: '/settings', categories: '/categories', update: '/update',
 };
 
 const SCREEN_LABELS: Record<string, string> = {
