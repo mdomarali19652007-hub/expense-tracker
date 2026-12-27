@@ -8,7 +8,7 @@ import { ConfirmSheet } from '@/components/confirm';
 import { Backdrop } from '@/components/motion';
 import { PrimaryButton } from '@/components/tx-form';
 import { Card, Chip, IconButton, T } from '@/components/ui';
-import { AiError, checkKey } from '@/lib/ai-entry';
+import { AI_PROVIDER_LABEL, AiError, checkKey, PHOTO_MODEL, TEXT_MODEL } from '@/lib/ai-entry';
 import { clearAiKey, readAiKey, saveAiKey } from '@/lib/ai-key';
 import { F, useAppTheme } from '@/theme/theme';
 
@@ -98,7 +98,7 @@ export default function AiSetup() {
           <Card style={{ gap: 8 }}>
             <T variant="bodyStrong">Provider status</T>
             <T variant="body" color={colors.inkSoft}>
-              This build currently uses Groq with the API key you provide. ChatGPT account connection and Gemini/OpenRouter fallback are not configured yet. Tally does not add its own paid API or switch providers automatically; usage and any charges follow the Groq account tied to your key. When the free service or connection is unavailable, text requests can be saved in your encrypted on-device queue and retried manually.
+              Configured service: {AI_PROVIDER_LABEL}. Text model: {TEXT_MODEL}. Photo model: {PHOTO_MODEL}. Tally is the app, not the model. ChatGPT account connection and Gemini/OpenRouter fallback are not configured yet. Tally does not add its own paid API or switch providers automatically; usage and any charges follow the Groq account tied to your key. When the free service or connection is unavailable, text requests can be saved in your encrypted on-device queue and retried manually.
             </T>
           </Card>
         </ScrollView>

@@ -17,6 +17,7 @@
   },
   "include": [
     "src/lib/ai-entry.ts",
+    "src/lib/ai-intent.ts",
     "src/lib/ai-actions.ts",
     "src/lib/ai-activity-policy.ts",
     "src/lib/claim-once.ts",

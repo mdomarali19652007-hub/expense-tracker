@@ -22,6 +22,7 @@ import { categoryOf, expenseCategories, incomeCategories } from '@/lib/categorie
 import { claimOnce } from '@/lib/claim-once';
 import { consumeAiUndo, loadPendingAiUndos, saveAiEntryUndo, saveAiUndo } from '@/lib/ai-undo-journal';
 import { aiUndoIsStillValid } from '@/lib/ai-undo-policy';
+import { configuredIdentityAnswer, routeFinancialIntent } from '@/lib/ai-intent';
 import { categorizeFromRules, parseAutomationRules } from '@/lib/automation-rules';
 import { chatNow, setChat, useChat } from '@/lib/chat';
 import { currencyCode, currencyDecimals, money } from '@/lib/format';
@@ -208,7 +209,7 @@ export default function Assistant() {
           const result = runAiReadAction(action, context());
           logAction(action.type, 'completed', 'Local');
           setAction(id, { status: 'done', requiresHistoryPermission: false });
-          setChat([...chatNow(), { id: newId(), from: 'ai', text: result, localOnly: true }]);
+          setChat([...chatNow(), { id: newId(), from: 'ai', text: result, localOnly: true, localAction: action }]);
         }
         return;
       }
@@ -426,7 +427,7 @@ export default function Assistant() {
     setBusy(true);
     setProgress('preparing');
     setError(null);
-    logActivity({ category: 'request', operation: 'assistant_request', status: 'started', provider: 'Groq' });
+    let requestProvider: 'Groq' | 'Local' = 'Groq';
     try {
       let memories: string[] = [];
       if (settings.aiMemoryEnabled && Platform.OS !== 'web') {
@@ -438,11 +439,24 @@ export default function Assistant() {
       }
       const requestText = [...chatNow()].reverse().find((message) => message.from === 'user')?.text ?? '';
       const ctx = { ...context(), requestText, memories };
-      const reply = await ask(chatNow(), ctx, key, abort.signal, setProgress);
+      const identityAnswer = configuredIdentityAnswer(requestText);
+      const routedAction = identityAnswer ? null : routeFinancialIntent(chatNow(), ctx);
+      requestProvider = identityAnswer || routedAction ? 'Local' : 'Groq';
+      logActivity({ category: 'request', operation: 'assistant_request', status: 'started', provider: requestProvider });
+      const reply = identityAnswer
+        ? {
+          text: identityAnswer,
+          entries: [],
+          memories: [],
+          action: { type: 'none' as const, screen: null, period: 'month' as const, query: '', account: null, category: null, amount: null, name: '', date: null, deadline: null, startDate: null, endDate: null },
+        }
+        : routedAction
+          ? { text: '', entries: [], memories: [], action: routedAction }
+        : await ask(chatNow(), ctx, key, abort.signal, setProgress);
       if (abort.signal.aborted) return;
-      logActivity({ category: 'request', operation: 'assistant_request', status: 'completed', provider: 'Groq' });
-      if (reply.entries.length) logActivity({ category: 'transaction', operation: 'transaction_entries', status: 'proposed', provider: 'Groq' });
-      logAction(reply.action.type, 'proposed', 'Groq');
+      logActivity({ category: 'request', operation: 'assistant_request', status: 'completed', provider: requestProvider });
+      if (reply.entries.length) logActivity({ category: 'transaction', operation: 'transaction_entries', status: 'proposed', provider: requestProvider });
+      logAction(reply.action.type, 'proposed', requestProvider);
       if (retryingTaskId.current && Platform.OS !== 'web') {
         await removeQueuedAiTask(db, retryingTaskId.current);
         retryingTaskId.current = null;
@@ -463,9 +477,9 @@ export default function Assistant() {
 
       let replyText = reply.text;
       let pending: PendingAiAction | undefined;
-      let localOnly = false;
+      let localOnly = !!identityAnswer;
       const olderHistoryRequired = requiresOlderHistory(reply.action, ctx.now);
-      const isReadAction = ['monthly_summary', 'top_expenses', 'account_balance', 'budget_status', 'goal_status', 'find_transactions', 'recurring_insights', 'financial_forecast'].includes(reply.action.type);
+      const isReadAction = ['monthly_summary', 'top_expenses', 'account_balance', 'budget_status', 'goal_status', 'find_transactions', 'recurring_insights', 'financial_forecast', 'daily_breakdown', 'category_breakdown', 'category_summary'].includes(reply.action.type);
       if (isReadAction) {
         localOnly = true;
         if (olderHistoryRequired) {
@@ -499,11 +513,11 @@ export default function Assistant() {
         : chatNow();
       setChat([
         ...before,
-        { id: newId(), from: 'ai', text: replyText, card: reply.entries.length ? { entries: reply.entries, status: 'waiting', ids: [] } : undefined, action: pending, localOnly },
+        { id: newId(), from: 'ai', text: replyText, card: reply.entries.length ? { entries: reply.entries, status: 'waiting', ids: [] } : undefined, action: pending, localOnly, ...(isReadAction ? { localAction: reply.action } : {}) },
       ]);
     } catch (e) {
       if (abort.signal.aborted) return;
-      logActivity({ category: 'request', operation: 'assistant_request', status: 'failed', provider: 'Groq' });
+      logActivity({ category: 'request', operation: 'assistant_request', status: 'failed', provider: requestProvider });
       const aiError = e instanceof AiError ? e : null;
       const lastUser = [...chatNow()].reverse().find((message) => message.from === 'user');
       const wasQueuedRetry = retryingTaskId.current !== null;

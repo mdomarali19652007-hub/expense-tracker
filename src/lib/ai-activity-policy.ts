@@ -23,7 +23,10 @@ export type AiActivityOperation =
   | 'create_goal'
   | 'delete_transaction'
   | 'recurring_insights'
-  | 'financial_forecast';
+  | 'financial_forecast'
+  | 'daily_breakdown'
+  | 'category_breakdown'
+  | 'category_summary';
 
 export type AiActivityInput = {
   category: AiActivityCategory;
@@ -44,6 +47,7 @@ const ALLOWED_OPERATIONS = new Set<AiActivityOperation>([
   'assistant_request', 'transaction_entries', 'monthly_summary', 'top_expenses', 'account_balance',
   'budget_status', 'goal_status', 'find_transactions', 'set_monthly_budget', 'set_category_budget',
   'create_goal', 'delete_transaction', 'recurring_insights', 'financial_forecast',
+  'daily_breakdown', 'category_breakdown', 'category_summary',
 ]);
 
 /** Rebuilds the event from an allowlist so extra prompt or financial fields can never be persisted. */

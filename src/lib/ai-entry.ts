@@ -10,9 +10,10 @@ import { isLocallyApprovedAction, LOCAL_CAPABILITIES } from './capability-regist
  * Changing the models or the company only touches this file and the texts in ai-setup.tsx.
  */
 const API = 'https://api.groq.com/openai/v1';
-const TEXT_MODEL = 'openai/gpt-oss-120b';
+export const AI_PROVIDER_LABEL = 'Groq';
+export const TEXT_MODEL = 'openai/gpt-oss-120b';
 /** The text model can't see, so messages with a photo go to this one. */
-const PHOTO_MODEL = 'qwen/qwen3.8-27b';
+export const PHOTO_MODEL = 'qwen/qwen3.8-27b';
 const TIMEOUT_MS = 45_000;
 /** Longest wait for a free slot that's worth sitting through; beyond it, the person is told. */
 const MAX_WAIT_S = 30;
@@ -50,7 +51,8 @@ export type AiActionType =
   | 'none' | 'navigate' | 'monthly_summary' | 'top_expenses' | 'account_balance'
   | 'budget_status' | 'goal_status' | 'find_transactions' | 'set_monthly_budget'
   | 'set_category_budget' | 'create_goal' | 'delete_transaction'
-  | 'recurring_insights' | 'financial_forecast';
+  | 'recurring_insights' | 'financial_forecast' | 'daily_breakdown'
+  | 'category_breakdown' | 'category_summary';
 
 /** A structured request only. The app validates it and performs all reads/writes locally. */
 export type AiAction = {
@@ -64,6 +66,9 @@ export type AiAction = {
   name: string;
   date: string | null;
   deadline: string | null;
+  /** Inclusive local calendar-day range for daily/category reads and transaction searches. */
+  startDate: string | null;
+  endDate: string | null;
 };
 
 export type AiUndo =
@@ -87,7 +92,7 @@ export type Photo = { uri: string; base64: string; width: number; height: number
 export type EntryCard = { entries: AiEntry[]; status: 'waiting' | 'added' | 'dismissed' | 'replaced'; ids: string[] };
 export type ChatMessage =
   | { id: string; from: 'user'; text: string; photo?: Photo }
-  | { id: string; from: 'ai'; text: string; card?: EntryCard; action?: PendingAiAction; /** Local results stay visible here but are redacted from later model requests. */ localOnly?: boolean };
+  | { id: string; from: 'ai'; text: string; card?: EntryCard; action?: PendingAiAction; /** Local results stay visible here but are redacted from later model requests. */ localOnly?: boolean; /** Safe intent metadata for follow-up resolution; never contains calculated financial results. */ localAction?: AiAction };
 export type AiReply = { text: string; entries: AiEntry[]; action: AiAction; memories: string[] };
 
 /** `message` is written for the user. `badKey` means the key itself needs replacing. */
@@ -130,7 +135,7 @@ const SCHEMA = {
     action: {
       type: 'object',
       properties: {
-        type: { type: 'string', enum: ['none', 'navigate', 'monthly_summary', 'top_expenses', 'account_balance', 'budget_status', 'goal_status', 'find_transactions', 'set_monthly_budget', 'set_category_budget', 'create_goal', 'delete_transaction', 'recurring_insights', 'financial_forecast'] },
+        type: { type: 'string', enum: ['none', 'navigate', 'monthly_summary', 'top_expenses', 'account_balance', 'budget_status', 'goal_status', 'find_transactions', 'set_monthly_budget', 'set_category_budget', 'create_goal', 'delete_transaction', 'recurring_insights', 'financial_forecast', 'daily_breakdown', 'category_breakdown', 'category_summary'] },
         screen: nullable('string'),
         period: { type: 'string', enum: ['week', 'month', 'all'] },
         query: { type: 'string' },
@@ -140,8 +145,10 @@ const SCHEMA = {
         name: { type: 'string' },
         date: nullable('string'),
         deadline: nullable('string'),
+        start_date: nullable('string'),
+        end_date: nullable('string'),
       },
-      required: ['type', 'screen', 'period', 'query', 'account', 'category', 'amount', 'name', 'date', 'deadline'],
+      required: ['type', 'screen', 'period', 'query', 'account', 'category', 'amount', 'name', 'date', 'deadline', 'start_date', 'end_date'],
       additionalProperties: false,
     },
     memories: {
@@ -176,7 +183,7 @@ export function systemPrompt(ctx: AiContext) {
     : 'This request appears simple: answer directly in one or two short sentences.';
   const personalization = personalizationPrompt(ctx.personalization ?? DEFAULT_AI_PERSONALIZATION);
   const capabilities = LOCAL_CAPABILITIES.map((capability) => `- ${capability.id} (v${capability.version}; ${capability.permission})`).join('\n');
-  return `You are the assistant inside Tally, an expense tracker. You chat with a person and turn what they tell or show you into entries. They may write in any language, including Bangla or Bangla written in English letters.
+  return `  You are the assistant inside Tally, an expense tracker. The configured AI service is ${AI_PROVIDER_LABEL}; its text model identifier is ${TEXT_MODEL}, and its photo model identifier is ${PHOTO_MODEL}. If asked which AI/provider/model is configured, report these exact app labels. Never claim to be GPT-4o, an OpenAI-hosted model, or another model/provider. Tally is the app, not the model. You chat with a person and turn what they tell or show you into entries. They may write in any language, including Bangla or Bangla written in English letters.
 
 Today is ${ctx.now.toLocaleDateString('en-US', { weekday: 'long' })}, ${isoDay(ctx.now)}. Amounts are in ${ctx.currency}.
 
@@ -243,10 +250,11 @@ reply:
 action:
 - Always return one action object. Use type "none" when no app action is needed.
 - Use "navigate" to open a screen: home, activity, budgets, insights, accounts, goals, reports, recurring, settings or categories.
-- Use "monthly_summary" for spending/income/net totals; "top_expenses" for largest expenses; "account_balance" for one account; "budget_status" for budget usage; "goal_status" for savings goals; and "find_transactions" to search records. These are read-only and the app computes the answer locally.
+- Use "monthly_summary" for aggregate spending/income/net totals; "daily_breakdown" for each day's income, expenses and net over a date range; "category_breakdown" for expense totals grouped by category; "category_summary" for a named category's total; "top_expenses" for largest expenses; "account_balance" for one account; "budget_status" for budget usage; "goal_status" for savings goals; and "find_transactions" only when the person asks to inspect actual transaction records. These are read-only and the app computes the answer locally.
 - Use "recurring_insights" to ask Tally to check recent local history for possible recurring income or expenses. This only returns suggestions; the person reviews and confirms each rule on the Recurring screen.
 - Use "financial_forecast" for an estimate of end-of-month spending and remaining budget. The app calculates it locally, labels uncertainty and declines when history is insufficient.
-- For read actions, choose period week, month or all. Use account as an account id from the list when relevant. Use category as a category id when relevant. Use query as a short search phrase for finding records.
+- Treat "how much did I spend this week?" as an aggregate summary, not a transaction search. Phrases such as "each day", "daily", or "which day" request a daily_breakdown. Only use "find_transactions" for requests to show/list actual records or merchants.
+- For read actions, choose period week, month or all. For a custom date range, set start_date and end_date to inclusive YYYY-MM-DD dates. Use account as an account id from the list when relevant. Use category as a category id when relevant. Use query only as a short search phrase for finding records; a date/category filter can search records without a query.
 - Use "set_monthly_budget" with amount, "set_category_budget" with category id and amount, "create_goal" with name and target amount, or "delete_transaction" with a short query and optional exact date YYYY-MM-DD.
 - Write actions always require user confirmation in the app. Never claim that the change has already happened.
 - For a goal deadline, use YYYY-MM-DD or null. For unknown fields use null, empty string, or the default period "month" as appropriate.
@@ -288,7 +296,7 @@ Leave entries empty and ask one short question in reply when something essential
 /** Checks the AI's answer against what the app actually has, so nothing odd ever reaches the card. */
 export function toReply(raw: unknown, ctx: AiContext): AiReply {
   const unusable = new AiError('The AI’s answer didn’t make sense. Try again, or word it differently.');
-  const ask = (text: string): AiReply => ({ text, entries: [], memories: [], action: { type: 'none', screen: null, period: 'month', query: '', account: null, category: null, amount: null, name: '', date: null, deadline: null } });
+  const ask = (text: string): AiReply => ({ text, entries: [], memories: [], action: { type: 'none', screen: null, period: 'month', query: '', account: null, category: null, amount: null, name: '', date: null, deadline: null, startDate: null, endDate: null } });
   const data = raw as { reply?: unknown; entries?: unknown; action?: unknown; memories?: unknown } | null;
   if (!data || typeof data !== 'object' || !Array.isArray(data.entries) || !data.action || typeof data.action !== 'object') throw unusable;
   let text = typeof data.reply === 'string' ? data.reply.trim() : '';
@@ -305,7 +313,7 @@ export function toReply(raw: unknown, ctx: AiContext): AiReply {
   if (!data.entries.length && !text) throw unusable;
 
   const a = data.action as Record<string, unknown>;
-  const allowed: AiActionType[] = ['none', 'navigate', 'monthly_summary', 'top_expenses', 'account_balance', 'budget_status', 'goal_status', 'find_transactions', 'set_monthly_budget', 'set_category_budget', 'create_goal', 'delete_transaction', 'recurring_insights', 'financial_forecast'];
+  const allowed: AiActionType[] = ['none', 'navigate', 'monthly_summary', 'top_expenses', 'account_balance', 'budget_status', 'goal_status', 'find_transactions', 'set_monthly_budget', 'set_category_budget', 'create_goal', 'delete_transaction', 'recurring_insights', 'financial_forecast', 'daily_breakdown', 'category_breakdown', 'category_summary'];
   const screens: NonNullable<AiAction['screen']>[] = ['home', 'activity', 'budgets', 'insights', 'accounts', 'goals', 'reports', 'recurring', 'settings', 'categories'];
   const type = allowed.includes(a.type as AiActionType) && isLocallyApprovedAction(String(a.type))
     ? a.type as AiActionType
@@ -323,12 +331,14 @@ export function toReply(raw: unknown, ctx: AiContext): AiReply {
     name: typeof a.name === 'string' ? a.name.trim().slice(0, 80) : '',
     date: typeof a.date === 'string' ? a.date : null,
     deadline: typeof a.deadline === 'string' ? a.deadline : null,
+    startDate: typeof a.start_date === 'string' ? a.start_date : null,
+    endDate: typeof a.end_date === 'string' ? a.end_date : null,
   };
   if (type === 'set_monthly_budget' || type === 'set_category_budget' || type === 'create_goal') {
     if (action.amount === null || action.amount < 0 || (type === 'create_goal' && action.amount <= 0)) return ask('What amount should I use?');
   }
   if ((type === 'set_category_budget' && !ctx.categories.some((c) => c.kind === 'expense' && c.id === action.category))
-    || (type === 'top_expenses' && action.category && !ctx.categories.some((c) => c.kind === 'expense' && c.id === action.category))
+    || (['top_expenses', 'category_summary', 'category_breakdown'].includes(type) && action.category && !ctx.categories.some((c) => c.kind === 'expense' && c.id === action.category))
     || (type === 'find_transactions' && action.category && action.category !== 'transfer' && !ctx.categories.some((c) => c.id === action.category))
     || (['account_balance', 'find_transactions'].includes(type) && action.account && !ctx.accounts.some((a) => a.id === action.account))
     || (type === 'account_balance' && !action.account)) return ask('I couldn’t match that account or category. Please choose one from the app.');
@@ -336,7 +346,13 @@ export function toReply(raw: unknown, ctx: AiContext): AiReply {
   if (type === 'create_goal' && !action.name) return ask('What should I name the savings goal?');
   if (action.date && !validIsoDate(action.date)) return ask('What date should I search for? Please use a real date.');
   if (action.deadline && !validIsoDate(action.deadline)) return ask('What date should I use for the goal deadline?');
-  if ((type === 'find_transactions' || type === 'delete_transaction') && !action.query) return ask('What transaction should I look for?');
+  if ((action.startDate && !validIsoDate(action.startDate)) || (action.endDate && !validIsoDate(action.endDate))
+    || (!!action.startDate !== !!action.endDate)
+    || (action.startDate && action.endDate && action.startDate > action.endDate)) {
+    return ask('What date range should I use? Please provide a valid start and end date.');
+  }
+  if ((type === 'find_transactions' || type === 'delete_transaction')
+    && !action.query && !action.date && !action.startDate && !action.category) return ask('What transaction should I look for?');
 
   const entries: AiEntry[] = [];
   const unresolvedTransfers: string[] = [];
@@ -456,7 +472,15 @@ export function toApiMessages(chat: ChatMessage[], ctx: AiContext): { messages: 
           content: JSON.stringify({
             reply: 'The app handled a private data request locally. Its result is not included in this chat context.',
             entries: [],
-            action: { type: 'none', screen: null, period: 'month', query: '', account: null, category: null, amount: null, name: '', date: null, deadline: null },
+            action: { type: 'none', screen: null, period: 'month', query: '', account: null, category: null, amount: null, name: '', date: null, deadline: null, start_date: null, end_date: null },
+            local_read: m.localAction ? {
+              type: m.localAction.type,
+              period: m.localAction.period,
+              date: m.localAction.date,
+              start_date: m.localAction.startDate,
+              end_date: m.localAction.endDate,
+              category: m.localAction.category,
+            } : null,
             memories: [],
           }),
         });
@@ -477,7 +501,7 @@ export function toApiMessages(chat: ChatMessage[], ctx: AiContext): { messages: 
           content: JSON.stringify({
             reply: m.text,
             entries: entries ?? [],
-            action: { type: 'none', screen: null, period: 'month', query: '', account: null, category: null, amount: null, name: '', date: null, deadline: null },
+            action: { type: 'none', screen: null, period: 'month', query: '', account: null, category: null, amount: null, name: '', date: null, deadline: null, start_date: null, end_date: null },
             memories: [],
           }),
         });
