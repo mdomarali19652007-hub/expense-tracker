@@ -26,6 +26,8 @@ export default function SettingsScreen() {
   const { txs, eraseAll, loadSample } = useStore();
   const backup = useBackup();
   const [name, setName] = useState(settings.name);
+  const [aiInstructions, setAiInstructions] = useState(settings.aiCustomInstructions);
+  const [aiInstructionsSaved, setAiInstructionsSaved] = useState(false);
   const [currencyOpen, setCurrencyOpen] = useState(false);
   const [search, setSearch] = useState('');
   const [ask, setAsk] = useState<'erase' | 'sample' | 'unlock' | null>(null);
@@ -124,11 +126,99 @@ export default function SettingsScreen() {
             <DataRow icon="repeat" label="Recurring transactions" onPress={() => router.push('/recurring')} />
             <DataRow icon="pricetags-outline" label="Categories" onPress={() => router.push('/categories')} />
             <DataRow icon="sparkles-outline" label="AI chat" onPress={() => router.push('/ai-setup')} />
+            <DataRow icon="options-outline" label="Automation rules" onPress={() => router.push('/ai-automation' as never)} />
             <DataRow icon="bulb-outline" label="AI memory" onPress={() => router.push('/ai-memory' as never)} />
             <DataRow icon="time-outline" label="AI activity log" onPress={() => router.push('/ai-activity' as never)} />
             <DataRow icon="flag-outline" label="Savings goals" onPress={() => router.push('/goals')} />
             <DataRow icon="document-text-outline" label="Monthly reports" onPress={() => router.push('/reports')} />
             <DataRow icon="share-outline" label="Export" onPress={() => router.push('/export')} />
+          </Card>
+        </Section>
+
+        <Section title="Tally AI personalization">
+          <Card style={{ gap: 14 }}>
+            <View style={{ gap: 8 }}>
+              <T variant="bodyStrong">Tone</T>
+              <View style={styles.optionsRow}>
+                {([
+                  ['friendly', 'Friendly'],
+                  ['professional', 'Professional'],
+                  ['casual', 'Casual'],
+                ] as const).map(([value, label]) => (
+                  <Chip key={value} label={label} on={settings.aiTone === value} onPress={() => settings.set('aiTone', value)} />
+                ))}
+              </View>
+            </View>
+            <View style={{ gap: 8 }}>
+              <T variant="bodyStrong">Response length</T>
+              <View style={styles.optionsRow}>
+                {([
+                  ['brief', 'Brief'],
+                  ['balanced', 'Balanced'],
+                  ['detailed', 'Detailed'],
+                ] as const).map(([value, label]) => (
+                  <Chip key={value} label={label} on={settings.aiDetail === value} onPress={() => settings.set('aiDetail', value)} />
+                ))}
+              </View>
+            </View>
+            <View style={{ gap: 8 }}>
+              <T variant="bodyStrong">Proactivity</T>
+              <View style={styles.optionsRow}>
+                {([
+                  ['low', 'Only when asked'],
+                  ['balanced', 'Relevant tips'],
+                  ['high', 'More proactive'],
+                ] as const).map(([value, label]) => (
+                  <Chip key={value} label={label} on={settings.aiProactivity === value} onPress={() => settings.set('aiProactivity', value)} />
+                ))}
+              </View>
+              <T variant="caption" color={colors.inkSoft}>Suggestions never change financial records without your confirmation.</T>
+            </View>
+            <View style={{ gap: 8 }}>
+              <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+                <T variant="bodyStrong">Your instructions</T>
+                <T variant="caption" color={aiInstructionsSaved ? colors.pos : colors.inkSoft}>
+                  {aiInstructionsSaved ? 'Saved' : `${aiInstructions.length}/500`}
+                </T>
+              </View>
+              <TextInput
+                value={aiInstructions}
+                onChangeText={(value) => {
+                  setAiInstructions(value.slice(0, 500));
+                  setAiInstructionsSaved(false);
+                }}
+                maxLength={500}
+                multiline
+                placeholder="For example: Use simple language and show amounts in a small table."
+                placeholderTextColor={colors.inkFaint}
+                accessibilityLabel="Custom AI communication instructions"
+                style={[styles.input, styles.multilineInput, { color: colors.ink, backgroundColor: colors.surfaceAlt }, webInput]}
+              />
+              <View style={styles.optionsRow}>
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={() => {
+                    settings.set('aiCustomInstructions', aiInstructions);
+                    setAiInstructionsSaved(true);
+                  }}
+                  style={[styles.preferenceButton, { backgroundColor: colors.ink }]}>
+                  <T variant="label" color={colors.bg}>Save instructions</T>
+                </Pressable>
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={() => {
+                    setAiInstructions('');
+                    settings.set('aiCustomInstructions', '');
+                    setAiInstructionsSaved(false);
+                  }}
+                  style={[styles.preferenceButton, { backgroundColor: colors.surfaceAlt }]}>
+                  <T variant="label">Clear</T>
+                </Pressable>
+              </View>
+              <T variant="caption" color={colors.inkFaint}>
+                These are communication preferences only. They cannot grant permissions or override Tally’s privacy and safety rules.
+              </T>
+            </View>
           </Card>
         </Section>
 
@@ -448,10 +538,13 @@ const styles = StyleSheet.create({
   top: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 18, paddingTop: 10, paddingBottom: 4 },
   content: { paddingHorizontal: 18, paddingBottom: 48, width: '100%', maxWidth: 560, alignSelf: 'center' },
   input: { fontFamily: F.body, fontSize: 15, height: 46, borderRadius: 14, paddingHorizontal: 14 },
+  multilineInput: { height: 96, paddingTop: 12, paddingBottom: 12, textAlignVertical: 'top' },
+  preferenceButton: { borderRadius: 999, paddingHorizontal: 16, paddingVertical: 10 },
   rowBtn: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingVertical: 10 },
   symbol: { width: 40, height: 40, borderRadius: 20, alignItems: 'center', justifyContent: 'center' },
   currencyRow: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 10 },
   sep: { height: StyleSheet.hairlineWidth },
   hint: { marginTop: 8, marginLeft: 6 },
   hours: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, paddingLeft: 52, paddingBottom: 10 },
+  optionsRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
 });

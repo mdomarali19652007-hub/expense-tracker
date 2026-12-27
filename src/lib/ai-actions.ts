@@ -3,6 +3,7 @@ import type { AiAction, AiContext } from './ai-entry';
 import { accountBalance, between, periodRange, sum, type Tx } from './stats';
 import { money } from './format';
 import { carriedInto } from './rollover';
+import { detectRecurringCandidates, estimateGoals, forecastMonth } from './financial-intelligence';
 const OLDER_HISTORY_DAYS = 90;
 /** Ask before a local read can search beyond the recent window. */
 export function requiresOlderHistory(action: AiAction, now = new Date()) {
@@ -96,12 +97,37 @@ export function runAiReadAction(action: AiAction, ctx: AiContext): string {
     }
     case 'goal_status': {
       if (!ctx.goals.length) return "You haven't created a savings goal yet. I can help you create one.";
-      return `Your savings goals:\n${ctx.goals.slice(0, 8).map((goal) => `${goal.name}: ${money(goal.saved)} of ${money(goal.target)} (${goal.target > 0 ? Math.min(100, Math.round(goal.saved / goal.target * 100)) : 0}%)`).join('\n')}`;
+      const estimates = estimateGoals(ctx.goals, ctx.transactions, ctx.now);
+      return `Your savings goals (deadline and affordability are estimates, not guarantees):\n${ctx.goals.slice(0, 8).map((goal) => {
+        const estimate = estimates.find((item) => item.goalId === goal.id);
+        const percent = goal.target > 0 && Number.isFinite(goal.saved) ? Math.min(100, Math.round(goal.saved / goal.target * 100)) : 0;
+        return `${goal.name}: ${money(goal.saved)} of ${money(goal.target)} (${percent}%). ${estimate?.explanation ?? ''}`;
+      }).join('\n')}`;
     }
     case 'find_transactions': {
       const found = findActionMatches(action, ctx);
       if (!found.length) return `I couldn't find a transaction matching “${action.query}” for ${periodLabel(action.period)}.`;
       return `I found ${found.length} matching transaction${found.length === 1 ? '' : 's'}:\n${found.slice(0, 8).map((tx) => `• ${tx.title} — ${money(tx.amount)} on ${new Date(tx.date).toLocaleDateString()}`).join('\n')}`;
+    }
+    case 'recurring_insights': {
+      const recentCutoff = ctx.now.getTime() - 90 * 86_400_000;
+      const recent = ctx.transactions.filter((tx) => new Date(tx.date).getTime() >= recentCutoff && new Date(tx.date).getTime() <= ctx.now.getTime());
+      const candidates = detectRecurringCandidates(recent, ctx.recurringRules ?? []);
+      if (!candidates.length) return 'I could not find a sufficiently consistent recurring pattern in the recent 90 days of local transaction history. No recurring rule was created.';
+      return `Possible recurring patterns from your local transaction history (suggestions only; nothing was saved):\n${candidates.slice(0, 5).map((item) =>
+        `• ${item.title}: about ${money(item.amount)} ${item.frequency} (${item.confidence} confidence). ${item.explanation}`
+      ).join('\n')}\nReview each pattern on the Recurring screen before creating a rule.`;
+    }
+    case 'financial_forecast': {
+      const budget = ctx.monthlyBudget + carriedInto(ctx.rollover, ctx.transactions, ctx.now);
+      const forecast = forecastMonth(ctx.transactions, ctx.now, budget, ctx.recurringRules ?? []);
+      if (!forecast.sufficientHistory || forecast.estimatedEndOfMonthSpending === null) {
+        const remaining = forecast.budgetRemainingNow === null ? '' : ` Current budget remaining is ${money(forecast.budgetRemainingNow)}.`;
+        return `I can't make a reliable end-of-month forecast yet. ${forecast.basis} Current month spending is ${money(forecast.currentSpending)}.${remaining}`;
+      }
+      const remaining = forecast.estimatedBudgetRemaining;
+      const budgetLine = remaining === null ? '' : ` Estimated budget remaining: ${money(remaining)}${remaining < 0 ? ' over budget' : ''}.`;
+      return `Estimated end-of-month spending: about ${money(forecast.estimatedEndOfMonthSpending)}. This is a projection, not a guarantee.${budgetLine}\n${forecast.basis}`;
     }
     default:
       return 'I could not run that request.';

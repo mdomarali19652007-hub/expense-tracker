@@ -21,7 +21,9 @@ export type AiActivityOperation =
   | 'set_monthly_budget'
   | 'set_category_budget'
   | 'create_goal'
-  | 'delete_transaction';
+  | 'delete_transaction'
+  | 'recurring_insights'
+  | 'financial_forecast';
 
 export type AiActivityInput = {
   category: AiActivityCategory;
@@ -41,7 +43,7 @@ const ALLOWED_PROVIDERS = new Set<AiActivityProvider>(['Groq', 'Local']);
 const ALLOWED_OPERATIONS = new Set<AiActivityOperation>([
   'assistant_request', 'transaction_entries', 'monthly_summary', 'top_expenses', 'account_balance',
   'budget_status', 'goal_status', 'find_transactions', 'set_monthly_budget', 'set_category_budget',
-  'create_goal', 'delete_transaction',
+  'create_goal', 'delete_transaction', 'recurring_insights', 'financial_forecast',
 ]);
 
 /** Rebuilds the event from an allowlist so extra prompt or financial fields can never be persisted. */

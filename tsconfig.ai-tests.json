@@ -19,6 +19,12 @@
     "src/lib/ai-entry.ts",
     "src/lib/ai-actions.ts",
     "src/lib/ai-activity-policy.ts",
-    "src/lib/claim-once.ts"
+    "src/lib/claim-once.ts",
+    "src/lib/ai-personalization.ts",
+    "src/lib/capability-registry.ts",
+    "src/lib/financial-intelligence.ts",
+    "src/lib/ai-undo-policy.ts",
+    "src/lib/automation-rules.ts",
+    "src/lib/report.ts"
   ]
 }

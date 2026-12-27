@@ -85,6 +85,7 @@ function Shell() {
             <Stack.Screen name="update" options={{ presentation: 'modal' }} />
             <Stack.Screen name="ai-memory" options={{ animation: 'slide_from_right' }} />
             <Stack.Screen name="ai-activity" options={{ animation: 'slide_from_right' }} />
+            <Stack.Screen name="ai-automation" options={{ animation: 'slide_from_right' }} />
             <Stack.Screen name="transaction/[id]" options={{ animation: 'slide_from_right' }} />
           </Stack.Protected>
           <Stack.Protected guard={!onboarded}>

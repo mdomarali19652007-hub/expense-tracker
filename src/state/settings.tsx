@@ -3,6 +3,8 @@ import { createContext, useCallback, useContext, useEffect, useState, type React
 
 import { DEFAULT_CURRENCY } from '@/lib/currency';
 import { setCurrency } from '@/lib/format';
+import { DEFAULT_AI_PERSONALIZATION, normalizeAiPersonalization, restoreAiPersonalization } from '@/lib/ai-personalization';
+import { parseAutomationRules } from '@/lib/automation-rules';
 
 export type ThemePref = 'system' | 'light' | 'dark';
 
@@ -37,6 +39,7 @@ export type Settings = {
   aiDetail: 'brief' | 'balanced' | 'detailed';
   aiProactivity: 'low' | 'balanced' | 'high';
   aiCustomInstructions: string;
+  aiAutomationRules: string;
 };
 
 const DEFAULTS: Settings = {
@@ -56,10 +59,11 @@ const DEFAULTS: Settings = {
   quietHoursStart: 22,
   quietHoursEnd: 8,
   aiLogRetentionDays: 0,
-  aiTone: 'friendly',
-  aiDetail: 'balanced',
-  aiProactivity: 'balanced',
-  aiCustomInstructions: '',
+  aiTone: DEFAULT_AI_PERSONALIZATION.tone,
+  aiDetail: DEFAULT_AI_PERSONALIZATION.detail,
+  aiProactivity: DEFAULT_AI_PERSONALIZATION.proactivity,
+  aiCustomInstructions: DEFAULT_AI_PERSONALIZATION.customInstructions,
+  aiAutomationRules: '[]',
 };
 
 const FLAGS = ['onboarded', 'budgetAlerts', 'billReminders', 'dailyReminder', 'lock', 'lockBiometric', 'aiMemoryEnabled', 'smartCheckups', 'quietHoursEnabled'] as const;
@@ -86,6 +90,7 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
     const next = { ...DEFAULTS };
     for (const r of rows) {
       if (r.key === 'name') next.name = r.value;
+      if (r.key === 'aiAutomationRules') next.aiAutomationRules = r.value;
       if (r.key === 'currency') next.currency = r.value;
       if (r.key === 'reminderHour') {
         const h = Number(r.value);
@@ -98,10 +103,6 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
           else next.quietHoursEnd = h;
         }
       }
-      if (r.key === 'aiTone' && ['friendly', 'professional', 'casual'].includes(r.value)) next.aiTone = r.value as Settings['aiTone'];
-      if (r.key === 'aiDetail' && ['brief', 'balanced', 'detailed'].includes(r.value)) next.aiDetail = r.value as Settings['aiDetail'];
-      if (r.key === 'aiProactivity' && ['low', 'balanced', 'high'].includes(r.value)) next.aiProactivity = r.value as Settings['aiProactivity'];
-      if (r.key === 'aiCustomInstructions') next.aiCustomInstructions = r.value.slice(0, 500);
       if (r.key === 'aiLogRetentionDays') {
         const days = Number(r.value);
         if (days === 0 || days === 30 || days === 90 || days === 365) next.aiLogRetentionDays = days;
@@ -109,6 +110,11 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
       if (r.key === 'theme' && (r.value === 'light' || r.value === 'dark' || r.value === 'system')) next.theme = r.value;
       if ((FLAGS as readonly string[]).includes(r.key)) next[r.key as (typeof FLAGS)[number]] = r.value === 'true';
     }
+    const aiPreferences = restoreAiPersonalization(rows);
+    next.aiTone = aiPreferences.tone;
+    next.aiDetail = aiPreferences.detail;
+    next.aiProactivity = aiPreferences.proactivity;
+    next.aiCustomInstructions = aiPreferences.customInstructions;
     setCurrency(next.currency);
     return next;
   }, [db]);
@@ -132,9 +138,20 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
     ...settings,
     reload: async () => setSettings(await read()),
     set: (key, v) => {
+      const safeValue = key === 'aiCustomInstructions'
+        ? normalizeAiPersonalization({ customInstructions: v }).customInstructions
+        : key === 'aiTone' || key === 'aiDetail' || key === 'aiProactivity'
+          ? normalizeAiPersonalization({ [key === 'aiTone' ? 'tone' : key === 'aiDetail' ? 'detail' : 'proactivity']: v })[
+              key === 'aiTone' ? 'tone' : key === 'aiDetail' ? 'detail' : 'proactivity'
+            ]
+          : v;
+      if (key === 'aiAutomationRules') {
+        const parsed = parseAutomationRules(String(v));
+        if (!parsed.valid) throw new Error(parsed.error);
+      }
       if (key === 'currency') setCurrency(v as string);
-      setSettings((s) => (s ? { ...s, [key]: v } : s));
-      db.runAsync('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)', key, String(v)).catch((e) =>
+      setSettings((s) => (s ? { ...s, [key]: safeValue } : s));
+      db.runAsync('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)', key, String(safeValue)).catch((e) =>
         console.warn('Could not save setting', e),
       );
     },

@@ -34,6 +34,8 @@ const OPERATION_LABELS: Record<AiActivityItem['operation'], string> = {
   set_category_budget: 'Change category budget',
   create_goal: 'Create savings goal',
   delete_transaction: 'Delete transaction',
+  recurring_insights: 'Recurring spending insights',
+  financial_forecast: 'Financial forecast',
 };
 
 const STATUS_LABELS: Record<AiActivityItem['status'], string> = {

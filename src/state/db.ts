@@ -8,7 +8,7 @@ import { isBuiltIn, type Category, type CategoryId, type ExpenseCategoryId, type
 import { SEED_BUDGETS } from './seed';
 
 export const DB_NAME = 'tally.db';
-const DB_VERSION = 7;
+const DB_VERSION = 8;
 
 const DEFAULT_ACCOUNTS: Account[] = [
   { id: 'account-cash', name: 'Cash', type: 'cash', openingBalance: 0, createdAt: '2026-01-01T00:00:00.000Z' },
@@ -166,6 +166,18 @@ export async function migrate(db: SQLiteDatabase) {
       ALTER TABLE ai_activity_logs_v7 RENAME TO ai_activity_logs;
     `);
     version = 7;
+  }
+
+  if (version === 7) {
+    await db.execAsync(`
+      CREATE TABLE IF NOT EXISTS ai_undo_journal (
+        id TEXT PRIMARY KEY NOT NULL,
+        ciphertext TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS ai_undo_created ON ai_undo_journal (created_at DESC);
+    `);
+    version = 8;
   }
 
   await db.execAsync(`PRAGMA user_version = ${DB_VERSION}`);
@@ -337,6 +349,7 @@ export function setRecurringActive(db: SQLiteDatabase, id: string, active: boole
 
 export async function replaceAllData(db: SQLiteDatabase, txs: Tx[], budgets: Record<ExpenseCategoryId, number> = SEED_BUDGETS) {
   await db.withTransactionAsync(async () => {
+    await db.runAsync('DELETE FROM ai_undo_journal');
     await db.runAsync('DELETE FROM transactions');
     await db.runAsync('DELETE FROM recurring_rules');
     await db.runAsync('DELETE FROM budgets');

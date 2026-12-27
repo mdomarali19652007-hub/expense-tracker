@@ -6,6 +6,7 @@ import { methodFor, type AiEntry, type EntryCard } from '@/lib/ai-entry';
 import { expenseCategories, incomeCategories, useCategory } from '@/lib/categories';
 import { currencyDecimals, currencySymbol, dayLabel, money } from '@/lib/format';
 import { addDays, startOfDay, type RecurringFrequency, type Tx } from '@/lib/stats';
+import { findPossibleDuplicate } from '@/lib/financial-intelligence';
 import { useStore } from '@/state/store';
 import { F, useAppTheme } from '@/theme/theme';
 import { TransactionRow } from './transaction-row';
@@ -72,6 +73,10 @@ export function EntryCardView({
   }
 
   const many = entries.length > 1;
+  const possibleDuplicates = entries.flatMap((entry) => {
+    const match = findPossibleDuplicate(entry.tx, txs);
+    return match ? [{ candidate: entry.tx, match }] : [];
+  });
   const set = (i: number, next: AiEntry) => onChange(entries.map((e, n) => (n === i ? next : e)));
   const remove = (i: number) => {
     setOpen(null);
@@ -100,6 +105,20 @@ export function EntryCardView({
           )}
         </View>
       ))}
+      {possibleDuplicates.length ? (
+        <View style={{ gap: 8, marginTop: 10, padding: 10, borderRadius: 14, backgroundColor: `${colors.neg}14` }}>
+          <T variant="bodyStrong" color={colors.neg}>Possible existing match</T>
+          <T variant="caption" color={colors.inkSoft}>
+            Compare this proposal with your local history before adding; similar amount, title and date do not prove it is a duplicate.
+          </T>
+          {possibleDuplicates.map(({ candidate, match }) => (
+            <View key={match.id} style={{ gap: 4 }}>
+              <T variant="caption">{candidate.title} · {money(candidate.amount)}</T>
+              <TransactionRow tx={match} showDate />
+            </View>
+          ))}
+        </View>
+      ) : null}
       {ready ? null : (
         <T variant="caption" color={colors.neg} style={{ marginTop: 8 }}>
           {missingTransfer ? 'Choose two different accounts for each transfer before adding.' : 'Enter an amount above zero.'}

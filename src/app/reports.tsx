@@ -10,12 +10,14 @@ import { TransactionRow } from '@/components/transaction-row';
 import { Card, IconButton, Money, PressScale, SectionHeader, T } from '@/components/ui';
 import { money, monthLong } from '@/lib/format';
 import { monthReport, monthStart, shiftMonth } from '@/lib/report';
+import { forecastMonth } from '@/lib/financial-intelligence';
+import { carriedInto } from '@/lib/rollover';
 import { useStore } from '@/state/store';
 import { useAppTheme } from '@/theme/theme';
 
 export default function Reports() {
   const { colors } = useAppTheme();
-  const { txs } = useStore();
+  const { txs, monthlyBudget, rollover, recurringRules } = useStore();
   const [month, setMonth] = useState(() => monthStart(new Date()));
   const r = monthReport(txs, month);
   const thisMonth = monthStart(new Date());
@@ -25,6 +27,13 @@ export default function Reports() {
   const title = `${monthLong(month)} ${month.getFullYear()}`;
   const chart = useWidth();
   const peak = Math.max(...r.daily, 1);
+  const forecast = forecastMonth(
+    txs,
+    new Date(),
+    monthlyBudget + carriedInto(rollover, txs, new Date()),
+    recurringRules,
+  );
+  const isCurrentMonth = month.getFullYear() === thisMonth.getFullYear() && month.getMonth() === thisMonth.getMonth();
 
   return (
     <SafeAreaView edges={['top']} style={{ flex: 1, backgroundColor: colors.bg }}>
@@ -55,6 +64,34 @@ export default function Reports() {
 
       <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
         <View style={{ gap: 14 }}>
+          {isCurrentMonth ? (
+            <Card style={{ gap: 8 }}>
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                <Ionicons name="sparkles-outline" size={18} color={colors.ink} />
+                <T variant="bodyStrong">Month-end estimate</T>
+              </View>
+              {forecast.estimatedEndOfMonthSpending === null ? (
+                <>
+                  <T variant="caption" color={colors.inkSoft}>{forecast.basis}</T>
+                  {forecast.budgetRemainingNow !== null ? (
+                    <T variant="caption" color={forecast.budgetRemainingNow >= 0 ? colors.inkSoft : colors.neg}>
+                      Current budget remaining: {money(forecast.budgetRemainingNow, { cents: false })}.
+                    </T>
+                  ) : null}
+                </>
+              ) : (
+                <>
+                  <Money value={forecast.estimatedEndOfMonthSpending} size={25} />
+                  <T variant="caption" color={colors.inkSoft}>{forecast.basis}</T>
+                  {forecast.estimatedBudgetRemaining !== null ? (
+                    <T variant="caption" color={forecast.estimatedBudgetRemaining >= 0 ? colors.pos : colors.neg}>
+                      Estimated budget remaining: {money(forecast.estimatedBudgetRemaining, { cents: false })}. Not a guarantee.
+                    </T>
+                  ) : null}
+                </>
+              )}
+            </Card>
+          ) : null}
           {r.txs.length === 0 ? (
             <Card style={{ alignItems: 'center', gap: 8, paddingVertical: 34 }}>
               <Ionicons name="calendar-clear-outline" size={30} color={colors.inkFaint} />
@@ -112,6 +149,11 @@ export default function Reports() {
                             {money(c.value, { cents: false })} · {Math.round(c.share * 100)}%
                           </T>
                         </View>
+                        <T variant="caption" color={c.change === null ? colors.inkSoft : c.change > 0 ? colors.neg : colors.pos}>
+                          {c.change === null ? 'New this month'
+                            : Math.abs(c.change) < 0.5 ? 'About the same as last month'
+                              : `${c.change > 0 ? '↑' : '↓'} ${Math.abs(c.change).toFixed(0)}% vs last month`}
+                        </T>
                         <View style={[styles.track, { backgroundColor: colors.surfaceAlt }]}>
                           <View style={{ width: `${c.share * 100}%`, height: '100%', borderRadius: 4, backgroundColor: c.color }} />
                         </View>

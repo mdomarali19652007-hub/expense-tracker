@@ -20,6 +20,9 @@ import { listAiMemories, saveSuggestedMemories } from '@/lib/ai-memory';
 import { enqueueAiTask, listQueuedAiTasks, removeQueuedAiTask, type QueuedAiTask } from '@/lib/ai-queue';
 import { categoryOf, expenseCategories, incomeCategories } from '@/lib/categories';
 import { claimOnce } from '@/lib/claim-once';
+import { consumeAiUndo, loadPendingAiUndos, saveAiEntryUndo, saveAiUndo } from '@/lib/ai-undo-journal';
+import { aiUndoIsStillValid } from '@/lib/ai-undo-policy';
+import { categorizeFromRules, parseAutomationRules } from '@/lib/automation-rules';
 import { chatNow, setChat, useChat } from '@/lib/chat';
 import { currencyCode, currencyDecimals, money } from '@/lib/format';
 import { getPhoto, PhotoError, recoverPhoto } from '@/lib/photo';
@@ -47,7 +50,7 @@ export default function Assistant() {
   const currentScreen = typeof routeParams.source === 'string' ? SCREEN_LABELS[routeParams.source] : undefined;
   const db = useSQLiteContext();
   const settings = useSettings();
-  const { txs, recurringRules, accounts, budgets, monthlyBudget, rollover, goals, add, addRecurring, remove, removeAndWait, restoreTransaction, saveLimits, setMonthlyBudget, saveGoal, deleteGoal } = useStore();
+  const { txs, recurringRules, accounts, budgets, monthlyBudget, rollover, goals, add, addRecurring, removeAndWait, removeAddedTransactions, restoreTransaction, saveLimits, setMonthlyBudget, saveGoal, deleteGoalIfUnchanged } = useStore();
   /** undefined while it's being read from the phone. */
   const [key, setKey] = useState<string | null | undefined>(undefined);
   const messages = useChat();
@@ -105,6 +108,50 @@ export default function Assistant() {
       listQueuedAiTasks(db)
         .then((tasks) => { if (active) setQueuedTasks(tasks); })
         .catch((queueError) => console.warn('Could not read encrypted AI task queue', queueError));
+    }
+    return () => { active = false; };
+  }, [db]);
+
+  useEffect(() => {
+    let active = true;
+    if (Platform.OS !== 'web') {
+      loadPendingAiUndos(db)
+        .then((saved) => {
+          if (!active) return;
+          const current = chatNow();
+          const recovered = saved
+            .filter((item) => !current.some((message) => message.id === item.id))
+            .map((item): ChatMessage => {
+              const undo = item.undo;
+              if (undo.type === 'added_transactions') return {
+                  id: item.id,
+                  from: 'ai',
+                  text: 'These approved transactions were saved on this device. You can still undo them if they have not changed.',
+                  localOnly: true,
+                  card: {
+                    entries: undo.transactions.map(({ id: _id, ...tx }, index) => ({ tx, repeat: undo.repeats[index] })),
+                    status: 'added',
+                    ids: undo.transactions.map((tx) => tx.id),
+                  },
+                };
+              return {
+                  id: item.id,
+                  from: 'ai',
+                  text: 'This confirmed action was saved on this device. You can still undo it; Tally will refuse if its original result has changed.',
+                  localOnly: true,
+                  action: {
+                    action: item.action!,
+                    status: 'done',
+                    undo: item.undo,
+                    description: 'Review the original change before undoing it.',
+                  },
+              };
+            });
+          if (recovered.length) setChat([...current, ...recovered]);
+        })
+        .catch((journalError) => {
+          if (active) setError({ message: journalError instanceof Error ? journalError.message : 'Could not load saved Undo actions.', badKey: false });
+        });
     }
     return () => { active = false; };
   }, [db]);
@@ -174,15 +221,19 @@ export default function Assistant() {
         undo = { type: 'category_budget', category: action.category, previous: budgets[action.category] ?? 0 };
         await saveLimits({ ...budgets, [action.category]: action.amount });
       } else if (action.type === 'create_goal' && action.amount !== null) {
-        const goalId = await saveGoal({
+        const deadline = action.deadline ? new Date(action.deadline + 'T12:00:00').toISOString() : undefined;
+        const expected = {
           name: action.name,
           target: action.amount,
           saved: 0,
           icon: 'flag-outline',
           color: '#FFCF5C',
-          deadline: action.deadline ? new Date(action.deadline + 'T12:00:00').toISOString() : undefined,
+          deadline,
+        };
+        const goalId = await saveGoal({
+          ...expected,
         });
-        undo = { type: 'create_goal', goalId };
+        undo = { type: 'create_goal', goalId, expected };
       } else if (action.type === 'delete_transaction' && pending.targetId) {
         const target = txs.find((tx) => tx.id === pending.targetId);
         if (!target) throw new Error('That transaction is no longer available.');
@@ -193,13 +244,26 @@ export default function Assistant() {
         throw new Error('This action is no longer valid. Please ask again.');
       }
 
+      let durableUndo = Platform.OS === 'web';
+      if (Platform.OS !== 'web') {
+        try {
+          await saveAiUndo(db, id, action, undo);
+          durableUndo = true;
+        } catch (journalError) {
+          console.warn('Could not persist encrypted AI undo action', journalError);
+        }
+      }
       logAction(action.type, 'completed', 'Local');
       setAction(id, { status: 'done', undo, undone: false });
       const doneText = action.type === 'delete_transaction' ? 'Deleted the transaction.'
         : action.type === 'create_goal' ? 'Created your savings goal.'
           : action.type === 'set_category_budget' ? 'Updated the ' + categoryOf(action.category ?? '').label + ' limit.'
             : 'Updated your monthly budget.';
-      setChat([...chatNow(), { id: newId(), from: 'ai', text: doneText }]);
+      setChat([...chatNow(), {
+        id: newId(),
+        from: 'ai',
+        text: durableUndo ? doneText : doneText + ' Secure Undo could not be saved, so it is available only while this chat remains open.',
+      }]);
     } catch (e) {
       logAction(pending.action.type, 'failed', 'Local');
       setChat([...chatNow(), { id: newId(), from: 'ai', text: e instanceof Error ? e.message : 'Could not complete that action.' }]);
@@ -302,15 +366,19 @@ export default function Assistant() {
     runningActions.current.add(id);
     try {
       const undo = pending.undo;
+      if (!aiUndoIsStillValid(pending.action, undo, { monthlyBudget, budgets, goals, transactions: txs })) {
+        throw new Error('This action can no longer be safely undone because its result is missing or has changed. No newer financial data was overwritten.');
+      }
       if (undo.type === 'monthly_budget') {
         await setMonthlyBudget(undo.previous);
       } else if (undo.type === 'category_budget') {
         await saveLimits({ ...budgets, [undo.category]: undo.previous });
       } else if (undo.type === 'create_goal') {
-        await deleteGoal(undo.goalId);
+        await deleteGoalIfUnchanged(undo.goalId, undo.expected);
       } else if (undo.type === 'delete_transaction') {
         await restoreTransaction(undo.tx, undo.recurringRules);
       }
+      if (Platform.OS !== 'web') await consumeAiUndo(db, id);
       const undoneOperation: AiActivityOperation = undo.type === 'monthly_budget' ? 'set_monthly_budget'
         : undo.type === 'category_budget' ? 'set_category_budget'
           : undo.type === 'create_goal' ? 'create_goal' : 'delete_transaction';
@@ -334,11 +402,18 @@ export default function Assistant() {
       monthlyBudget,
       rollover,
       goals,
+      recurringRules,
       currency: currencyCode(),
       decimals: currencyDecimals(),
       defaultAccount: { expense: lastAccount('expense'), income: lastAccount('income') },
       now: new Date(),
       currentScreen,
+      personalization: {
+        tone: settings.aiTone,
+        detail: settings.aiDetail,
+        proactivity: settings.aiProactivity,
+        customInstructions: settings.aiCustomInstructions,
+      },
     };
   };
 
@@ -390,7 +465,7 @@ export default function Assistant() {
       let pending: PendingAiAction | undefined;
       let localOnly = false;
       const olderHistoryRequired = requiresOlderHistory(reply.action, ctx.now);
-      const isReadAction = ['monthly_summary', 'top_expenses', 'account_balance', 'budget_status', 'goal_status', 'find_transactions'].includes(reply.action.type);
+      const isReadAction = ['monthly_summary', 'top_expenses', 'account_balance', 'budget_status', 'goal_status', 'find_transactions', 'recurring_insights', 'financial_forecast'].includes(reply.action.type);
       if (isReadAction) {
         localOnly = true;
         if (olderHistoryRequired) {
@@ -516,24 +591,77 @@ export default function Assistant() {
     }
   };
 
-  const approve = (id: string, card: EntryCard) => {
+  const approve = async (id: string, card: EntryCard) => {
     if (!claimOnce(saved.current, id)) return;
     const entries = card.entries.flatMap((e) => readyToSave(e, { categories: [...expenseCategories(), ...incomeCategories()], accounts }) ?? []);
-    const ids = entries.map(({ tx, repeat }) => {
+    const automation = parseAutomationRules(settings.aiAutomationRules);
+    const categories = [...expenseCategories(), ...incomeCategories()];
+    const savedEntries = automation.valid
+      ? entries.map((entry) => ({ ...entry, tx: categorizeFromRules(entry.tx, automation.rules, categories.filter((c) => c.kind === 'expense').map((c) => c.id)) }))
+      : entries;
+    const ids: string[] = [];
+    let repeatFailed = false;
+    for (const { tx, repeat } of savedEntries) {
       const txId = add(tx);
-      if (repeat) addRecurring({ ...tx, id: txId }, repeat).catch((e) => console.warn('Could not schedule repeat', e));
-      return txId;
-    });
-    setCard(id, { status: 'added', entries, ids });
+      ids.push(txId);
+      if (repeat) {
+        try {
+          await addRecurring({ ...tx, id: txId }, repeat);
+        } catch (recurringError) {
+          console.warn('Could not schedule repeat', recurringError);
+          repeatFailed = true;
+        }
+      }
+    }
+    if (Platform.OS !== 'web' && ids.length) {
+      try {
+        await saveAiEntryUndo(
+          db,
+          id,
+          savedEntries.map(({ tx }, index) => ({ ...tx, id: ids[index] })),
+          savedEntries.map(({ repeat }) => repeat),
+        );
+      } catch (journalError) {
+        console.warn('Could not persist encrypted AI entry undo', journalError);
+      }
+    }
+    setCard(id, { status: 'added', entries: savedEntries, ids });
     logActivity({ category: 'transaction', operation: 'transaction_entries', status: 'completed', provider: 'Local' });
+    if (repeatFailed) {
+      setChat([...chatNow(), { id: newId(), from: 'ai', text: 'The transaction was saved, but its recurring schedule could not be created. No repeat was scheduled.' }]);
+    }
   };
 
-  const undo = (id: string, card: EntryCard) => {
-    card.ids.forEach(remove);
-    saved.current.delete(id);
-    // Back to a card that can be changed and approved, unless a newer one is already waiting.
-    const newer = chatNow().some((m) => m.from === 'ai' && m.card?.status === 'waiting');
-    setCard(id, { status: newer ? 'dismissed' : 'waiting', ids: [] });
+  const undo = async (id: string, card: EntryCard) => {
+    if (runningActions.current.has(id)) return;
+    runningActions.current.add(id);
+    try {
+      const snapshots = card.ids.map((txId) => txs.find((tx) => tx.id === txId)).filter((tx): tx is NonNullable<typeof tx> => !!tx);
+      if (snapshots.length !== card.ids.length || card.entries.length !== snapshots.length
+        || !aiUndoIsStillValid(null, {
+          type: 'added_transactions',
+          transactions: snapshots,
+          repeats: card.entries.map((entry) => entry.repeat),
+        }, { monthlyBudget, budgets, goals, transactions: txs })) {
+        throw new Error('At least one added transaction is missing or changed. Undo stopped without removing newer data.');
+      }
+      await removeAddedTransactions(snapshots);
+      if (Platform.OS !== 'web') {
+        try {
+          await consumeAiUndo(db, id);
+        } catch (journalError) {
+          console.warn('Could not remove consumed AI entry undo record', journalError);
+        }
+      }
+      saved.current.delete(id);
+      const newer = chatNow().some((m) => m.from === 'ai' && m.card?.status === 'waiting');
+      setCard(id, { status: newer ? 'dismissed' : 'waiting', ids: [] });
+      logActivity({ category: 'transaction', operation: 'transaction_entries', status: 'undone', provider: 'Local' });
+    } catch (undoError) {
+      setChat([...chatNow(), { id: newId(), from: 'ai', text: undoError instanceof Error ? undoError.message : 'Could not undo those transactions.' }]);
+    } finally {
+      runningActions.current.delete(id);
+    }
   };
 
   const last = messages.at(-1);
@@ -658,8 +786,7 @@ export default function Assistant() {
                         }}
                         onUndo={() => {
                           if (!m.card) return;
-                          logActivity({ category: 'transaction', operation: 'transaction_entries', status: 'undone', provider: 'Local' });
-                          undo(m.id, m.card);
+                          void undo(m.id, m.card);
                         }}
                       />
                     ) : null}
