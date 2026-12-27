@@ -3,6 +3,7 @@ import { useDeferredValue, useState, useTransition } from 'react';
 import { Platform, SectionList, StyleSheet, TextInput, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
+import { AddExpenseButton } from '@/components/add-button';
 import { ActivityFilterSheet } from '@/components/activity-filter-sheet';
 import { RowSkeletons, useReady } from '@/components/motion';
 import { TransactionRow } from '@/components/transaction-row';
@@ -68,6 +69,16 @@ export default function Activity() {
     else sections.push({ title: label, spent: 0, data: [t] });
   }
   for (const g of sections) g.spent = sum(g.data, 'expense');
+
+  const showAll = () => {
+    setQuery('');
+    setChip('all');
+    setFilter('all');
+    setDateFilter('all');
+    setAccountFilter('all');
+    setMinAmount('');
+    setMaxAmount('');
+  };
 
   const header = (
     <View>
@@ -167,14 +178,17 @@ export default function Activity() {
               <>
                 <Ionicons name="receipt-outline" size={28} color={colors.inkFaint} />
                 <T variant="bodyStrong">Nothing here. Not even a coffee.</T>
-                <T variant="caption" color={colors.inkSoft} style={{ textAlign: 'center' }}>Tap + to add your first expense or income.</T>
+                <T variant="caption" color={colors.inkSoft} style={{ textAlign: 'center' }}>Your first expense goes right here.</T>
+                <AddExpenseButton label="Add your first expense" />
               </>
             ) : (
               <>
                 <Ionicons name="search-outline" size={28} color={colors.inkFaint} />
                 <T variant="bodyStrong">Looked everywhere. Nope.</T>
                 <T variant="caption" color={colors.inkSoft} style={{ textAlign: 'center' }}>Try a different search or filter.</T>
-                {q ? <PressScale onPress={() => setQuery('')} style={{ padding: 8 }}><T variant="label">Clear search</T></PressScale> : null}
+                <PressScale onPress={showAll} accessibilityRole="button" style={{ backgroundColor: colors.ink, paddingHorizontal: 18, paddingVertical: 11, borderRadius: 999, marginTop: 6 }}>
+                  <T variant="label" color={colors.bg}>{activeFilterCount ? 'Clear search and filters' : 'Clear search'}</T>
+                </PressScale>
               </>
             )}
           </Card>

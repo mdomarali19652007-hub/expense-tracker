@@ -103,7 +103,7 @@ export default function RecurringTransactions() {
               Rent, Netflix, salary. Set it once and Tally logs it for you.
             </T>
             <PressScale
-              onPress={() => router.push('/add')}
+              onPress={() => router.push({ pathname: '/add', params: { details: '1' } })}
               style={{ backgroundColor: colors.ink, paddingHorizontal: 18, paddingVertical: 10, borderRadius: 999, marginTop: 4 }}>
               <T variant="label" color={colors.bg}>Add transaction</T>
             </PressScale>

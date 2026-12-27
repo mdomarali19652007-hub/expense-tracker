@@ -4,6 +4,7 @@ import { router } from 'expo-router';
 import { useState } from 'react';
 import { StyleSheet, View } from 'react-native';
 
+import { AddExpenseButton } from '@/components/add-button';
 import { PaceChart, SegmentDonut, SemiArcs, useWidth } from '@/components/charts';
 import { Card, CategoryIcon, DIR_ICON, Money, PressScale, Screen, SectionHeader, Segmented, T } from '@/components/ui';
 import { categoryOf, expenseCategories, type ExpenseCategoryId, type TxType } from '@/lib/categories';
@@ -101,7 +102,8 @@ export default function Insights() {
           <Card style={{ marginTop: 14, alignItems: 'center', paddingVertical: 30, gap: 10 }}>
             <Ionicons name="analytics-outline" size={34} color={colors.inkFaint} />
             <T variant="bodyStrong">No clues {period === 'week' ? 'from the last 7 days' : 'this month'}</T>
-            <T variant="caption" color={colors.inkSoft}>Tap + to add something and Tally gets nosy.</T>
+            <T variant="caption" color={colors.inkSoft}>Add something and Tally gets nosy.</T>
+            <AddExpenseButton />
           </Card>
         </View>
       ) : (

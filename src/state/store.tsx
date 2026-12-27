@@ -344,6 +344,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     },
     eraseAll: async () => {
       await replaceAllData(db, []);
+      settings.set('noSpendDays', '');
       load(await loadAll(db));
     },
     retryLoad: async () => {
@@ -356,6 +357,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     },
     loadSample: async () => {
       await replaceAllData(db, buildSeed());
+      settings.set('noSpendDays', '');
       load(await loadAll(db));
     },
     begin: async (budgets, first) => {

@@ -21,6 +21,7 @@ import {
   type QuietHours,
 } from '@/lib/notify';
 import { addDays, between, byCategory, startOfDay, startOfMonth, sum } from '@/lib/stats';
+import { dayKey, parseDays } from '@/lib/habits';
 import { carriedInto } from '@/lib/rollover';
 import { useNow } from '@/lib/use-now';
 import { useSettings } from '@/state/settings';
@@ -36,7 +37,7 @@ type Hit = { key: string; id: string; level: 80 | 100; spent: number; limit: num
  */
 export function NotificationsBridge() {
   const db = useSQLiteContext();
-  const { onboarded, budgetAlerts, billReminders, dailyReminder, reminderHour, smartCheckups, quietHoursEnabled, quietHoursStart, quietHoursEnd } = useSettings();
+  const { onboarded, budgetAlerts, billReminders, dailyReminder, reminderHour, smartCheckups, quietHoursEnabled, quietHoursStart, quietHoursEnd, noSpendDays } = useSettings();
   const { loaded, txs, budgets, monthlyBudget, rollover, recurringRules } = useStore();
   // Show the system prompt at most once per launch; Settings can ask again.
   const asked = useRef(false);
@@ -102,8 +103,9 @@ export function NotificationsBridge() {
     };
   }, [loaded, onboarded]);
 
-  const today = startOfDay(useNow()).getTime();
-  const loggedToday = txs.some((t) => new Date(t.date).getTime() >= today && t.type !== 'transfer');
+  const now = useNow();
+  const today = startOfDay(now).getTime();
+  const loggedToday = parseDays(noSpendDays).includes(dayKey(now)) || txs.some((t) => new Date(t.date).getTime() >= today && t.type !== 'transfer');
   useEffect(() => {
     if (!notificationsSupported || !loaded || !onboarded) return;
     queue.current = queue.current
