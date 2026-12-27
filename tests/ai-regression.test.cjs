@@ -1,6 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { DatabaseSync } = require('node:sqlite');
+const { spawnSync } = require('node:child_process');
 
 const { AiError, toApiMessages, toReply, readyToSave, systemPrompt } = require('../.test-build/ai-entry.js');
 const { configuredIdentityAnswer, routeFinancialIntent } = require('../.test-build/ai-intent.js');
@@ -323,6 +324,14 @@ const emptyAction = (overrides = {}) => ({
   endDate: null,
   ...overrides,
 });
+const localTimestamp = (day, hour = 12, minute = 0, second = 0, millisecond = 0) => {
+  const [year, month, date] = day.split('-').map(Number);
+  return new Date(year, month - 1, date, hour, minute, second, millisecond).toISOString();
+};
+const localDateKey = (value) => {
+  const date = new Date(value);
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+};
 const rawReply = ({ entries = [], action = emptyAction(), reply = 'Okay.', memories = [] } = {}) => ({
   reply, entries, action, memories,
 });
@@ -721,10 +730,10 @@ test('follow-up context includes prior read scope but never its calculated finan
 
 test('daily range includes both boundary dates, excludes adjacent dates and keeps empty days', () => {
   const records = [
-    tx({ id: 'before', amount: 90, date: '2026-12-20T23:59:59.999Z' }),
-    tx({ id: 'start', amount: 100, date: '2026-12-21T00:00:00.000Z' }),
-    tx({ id: 'end', type: 'income', category: 'salary', amount: 200, date: '2026-12-23T23:59:59.999Z' }),
-    tx({ id: 'after', amount: 75, date: '2026-12-24T00:00:00.000Z' }),
+    tx({ id: 'before', amount: 90, date: localTimestamp('2026-12-20', 23, 59, 59, 999) }),
+    tx({ id: 'start', amount: 100, date: localTimestamp('2026-12-21') }),
+    tx({ id: 'end', type: 'income', category: 'salary', amount: 200, date: localTimestamp('2026-12-23', 23, 59, 59, 999) }),
+    tx({ id: 'after', amount: 75, date: localTimestamp('2026-12-24') }),
   ];
   const action = emptyAction({
     type: 'daily_breakdown',
@@ -738,6 +747,45 @@ test('daily range includes both boundary dates, excludes adjacent dates and keep
     { date: '2026-12-22', expenses: 0, income: 0, net: 0 },
     { date: '2026-12-23', expenses: 0, income: 200, net: 200 },
   ]);
+});
+
+test('daily calendar grouping preserves local boundaries in UTC and UTC+6', () => {
+  const modulePath = require.resolve('../.test-build/ai-actions.js');
+  const script = `
+    const { dailyTotals } = require(${JSON.stringify(modulePath)});
+    const timestamp = (day, hour = 12, minute = 0, second = 0, millisecond = 0) => {
+      const [year, month, date] = day.split('-').map(Number);
+      return new Date(year, month - 1, date, hour, minute, second, millisecond).toISOString();
+    };
+    const transactions = [
+      { id: 'before', type: 'expense', category: 'food', amount: 90, date: timestamp('2026-12-20', 23, 59, 59, 999) },
+      { id: 'start', type: 'expense', category: 'food', amount: 100, date: timestamp('2026-12-21') },
+      { id: 'end', type: 'income', category: 'salary', amount: 200, date: timestamp('2026-12-23', 23, 59, 59, 999) },
+      { id: 'after', type: 'expense', category: 'food', amount: 75, date: timestamp('2026-12-24') },
+    ];
+    const result = dailyTotals({
+      type: 'daily_breakdown', period: 'week', startDate: '2026-12-21', endDate: '2026-12-23',
+      date: null, category: null,
+    }, { transactions, now: new Date(2026, 11, 26, 18) });
+    process.stdout.write(JSON.stringify({
+      offset: new Date(2026, 11, 21).getTimezoneOffset(),
+      result,
+    }));
+  `;
+  for (const [timezone, offset] of [['Etc/UTC', 0], ['Asia/Dhaka', -360]]) {
+    const child = spawnSync(process.execPath, ['-e', script], {
+      encoding: 'utf8',
+      env: { ...process.env, TZ: timezone },
+    });
+    assert.equal(child.status, 0, `${timezone} subprocess failed: ${child.stderr}`);
+    const { offset: actualOffset, result } = JSON.parse(child.stdout);
+    assert.equal(actualOffset, offset, `${timezone} was not applied in the subprocess`);
+    assert.deepEqual(result, [
+      { date: '2026-12-21', expenses: 100, income: 0, net: -100 },
+      { date: '2026-12-22', expenses: 0, income: 0, net: 0 },
+      { date: '2026-12-23', expenses: 0, income: 200, net: 200 },
+    ], `${timezone} produced incorrect local calendar totals`);
+  }
 });
 
 test('category-filtered daily breakdown excludes income and unrelated expenses', () => {
@@ -813,10 +861,10 @@ test('daily and weekly AI totals match rows persisted in SQLite', () => {
       (id, title, amount, category, type, date, method, note, account_id, to_account_id)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
     const persisted = [
-      ['db-food', 'Lunch', 500, 'food', 'expense', '2026-12-22T12:00:00.000Z', 'cash', null, 'cash', null],
-      ['db-bus', 'Bus', 100, 'transport', 'expense', '2026-12-22T18:00:00.000Z', 'cash', null, 'cash', null],
-      ['db-salary', 'Pay', 2000, 'salary', 'income', '2026-12-24T09:00:00.000Z', 'bank', null, 'bank', null],
-      ['db-food-2', 'Dinner', 350, 'food', 'expense', '2026-12-26T19:00:00.000Z', 'cash', null, 'cash', null],
+      ['db-food', 'Lunch', 500, 'food', 'expense', localTimestamp('2026-12-22'), 'cash', null, 'cash', null],
+      ['db-bus', 'Bus', 100, 'transport', 'expense', localTimestamp('2026-12-22', 18), 'cash', null, 'cash', null],
+      ['db-salary', 'Pay', 2000, 'salary', 'income', localTimestamp('2026-12-24', 9), 'bank', null, 'bank', null],
+      ['db-food-2', 'Dinner', 350, 'food', 'expense', localTimestamp('2026-12-26', 17), 'cash', null, 'cash', null],
     ];
     for (const row of persisted) insert.run(...row);
     const rows = db.prepare('SELECT * FROM transactions ORDER BY date DESC').all().map((row) => ({
@@ -829,17 +877,19 @@ test('daily and weekly AI totals match rows persisted in SQLite', () => {
       method: row.method,
       accountId: row.account_id,
     }));
-    const sqlTotals = db.prepare(`SELECT substr(date, 1, 10) AS day,
-      SUM(CASE WHEN type = 'expense' THEN amount ELSE 0 END) AS expenses,
-      SUM(CASE WHEN type = 'income' THEN amount ELSE 0 END) AS income
-      FROM transactions GROUP BY day ORDER BY day`).all();
-    const expectedByDay = new Map(sqlTotals.map((row) => [row.day, {
-      date: row.day, expenses: row.expenses, income: row.income, net: row.income - row.expenses,
-    }]));
+    const expectedByDay = new Map();
+    for (const row of rows) {
+      const date = localDateKey(row.date);
+      const totals = expectedByDay.get(date) ?? { date, expenses: 0, income: 0, net: 0 };
+      if (row.type === 'expense') totals.expenses += row.amount;
+      if (row.type === 'income') totals.income += row.amount;
+      totals.net = totals.income - totals.expenses;
+      expectedByDay.set(date, totals);
+    }
     const ctx = context({ transactions: rows });
     const action = emptyAction({ type: 'daily_breakdown', period: 'week' });
     const actual = dailyTotals(action, ctx).filter((row) => expectedByDay.has(row.date));
-    assert.deepEqual(actual, [...expectedByDay.values()]);
+    assert.deepEqual(actual, [...expectedByDay.values()].sort((a, b) => a.date.localeCompare(b.date)));
     const summary = runAiReadAction(emptyAction({ type: 'monthly_summary', period: 'week' }), ctx);
     const sqlSpend = db.prepare("SELECT SUM(amount) AS total FROM transactions WHERE type = 'expense'").get().total;
     const sqlIncome = db.prepare("SELECT SUM(amount) AS total FROM transactions WHERE type = 'income'").get().total;

@@ -27,9 +27,12 @@ function periodTransactions(ctx: AiContext, period: AiAction['period']) {
   return between(ctx.transactions, start, end);
 }
 
-function dateKey(value: string) {
-  const d = new Date(value);
+function localDateKey(d: Date) {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
+function dateKey(value: string) {
+  return localDateKey(new Date(value));
 }
 
 function periodLabel(period: AiAction['period']) {
@@ -98,7 +101,7 @@ export function dailyTotals(action: AiAction, ctx: AiContext): DailyFinancialTot
   for (let index = 0; index < dayCount; index += 1) {
     const date = new Date(start);
     date.setDate(date.getDate() + index);
-    const key = dateKey(date.toISOString());
+    const key = localDateKey(date);
     const dayRecords = records.filter((tx) => dateKey(tx.date) === key);
     const expenses = dayRecords.filter((tx) => tx.type === 'expense').reduce((total, tx) => total + tx.amount, 0);
     const income = action.category
