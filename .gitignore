@@ -47,3 +47,7 @@ example
 *.log
 autolink-test.*
 /distribution/*.apk
+
+# Local Expo signing credentials
+credentials.json
+/credentials/
