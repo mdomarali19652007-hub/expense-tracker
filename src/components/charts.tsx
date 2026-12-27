@@ -215,8 +215,8 @@ export function MiniRing({ progress, size = 64, stroke = 5, track, ink }: { prog
         <Circle cx={c} cy={c} r={r} stroke={track} strokeWidth={stroke} fill="none" />
         <DrawPath d={arc(c, c, r, -90, 269.9)} length={2 * Math.PI * r} shown={k} stroke={budgetColor(progress)} strokeWidth={stroke} fill="none" strokeLinecap="round" />
       </Svg>
-      <T variant="bodyStrong" color={ink} style={{ fontSize: 15 }}>
-        {Math.round(progress * 100)}%
+      <T variant="bodyStrong" color={ink} style={{ fontSize: 15 }} numberOfLines={1}>
+        {progress < 9.995 ? `${Math.round(progress * 100)}%` : 'Over'}
       </T>
     </View>
   );

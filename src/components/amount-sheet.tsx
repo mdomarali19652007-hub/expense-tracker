@@ -13,6 +13,7 @@ export function AmountSheet({
   initial,
   confirmLabel = 'Save',
   allowZero = true,
+  removeLabel,
   onSubmit,
   onClose,
 }: {
@@ -21,6 +22,8 @@ export function AmountSheet({
   initial: number;
   confirmLabel?: string;
   allowZero?: boolean;
+  /** Adds a second button that clears the amount, the same as typing 0. */
+  removeLabel?: string;
   onSubmit: (amount: number) => void | Promise<void>;
   onClose: () => void;
 }) {
@@ -29,10 +32,11 @@ export function AmountSheet({
   const [error, setError] = useState('');
   const value = Number(text.replace(/,/g, ''));
 
-  const submit = async () => {
-    if (!Number.isFinite(value) || value < 0 || (!allowZero && value === 0)) return setError('Enter an amount above zero.');
+  const submit = async (amount: number) => {
+    if (!allowZero && !amount) return setError('Enter an amount above zero.');
+    if (!Number.isFinite(amount) || amount < 0) return setError('Enter a plain amount, like 500.');
     try {
-      await onSubmit(Math.round(value * 100) / 100);
+      await onSubmit(Math.round(amount * 100) / 100);
       onClose();
     } catch {
       setError('Couldn’t save that. Try again.');
@@ -61,7 +65,7 @@ export function AmountSheet({
             keyboardType="decimal-pad"
             autoFocus
             selectTextOnFocus
-            onSubmitEditing={submit}
+            onSubmitEditing={() => submit(value)}
             accessibilityLabel={title}
             placeholder="0"
             placeholderTextColor={colors.inkFaint}
@@ -73,11 +77,18 @@ export function AmountSheet({
             {error}
           </T>
         ) : null}
-        <PressScale onPress={submit} style={[styles.primary, { backgroundColor: colors.ink }]}>
+        <PressScale onPress={() => submit(value)} accessibilityRole="button" style={[styles.primary, { backgroundColor: colors.ink }]}>
           <T variant="bodyStrong" color={colors.bg}>
             {confirmLabel}
           </T>
         </PressScale>
+        {removeLabel ? (
+          <PressScale onPress={() => submit(0)} accessibilityRole="button" style={[styles.primary, { backgroundColor: colors.surfaceAlt }]}>
+            <T variant="bodyStrong" color={colors.neg}>
+              {removeLabel}
+            </T>
+          </PressScale>
+        ) : null}
       </View>
     </Sheet>
   );

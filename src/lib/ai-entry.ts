@@ -283,7 +283,7 @@ action:
 - Use "financial_forecast" for an estimate of end-of-month spending and remaining budget. The app calculates it locally, labels uncertainty and declines when history is insufficient.
 - Treat "how much did I spend this week?" as an aggregate summary, not a transaction search. Phrases such as "each day", "daily", or "which day" request a daily_breakdown. Only use "find_transactions" for requests to show/list actual records or merchants.
 - For read actions, choose period week, month or all. For a custom date range, set start_date and end_date to inclusive YYYY-MM-DD dates. Use account as an account id from the list when relevant. Use category as a category id when relevant. Use query only as a short search phrase for finding records; a date/category filter can search records without a query.
-- Use "set_monthly_budget" with amount, "set_category_budget" with category id and amount, "create_goal" with name and target amount, or "delete_transaction" with a short query and optional exact date YYYY-MM-DD.
+- Use "set_monthly_budget" with amount, "set_category_budget" with category id and amount (amount 0 removes that budget or limit), "create_goal" with name and target amount, or "delete_transaction" with a short query and optional exact date YYYY-MM-DD.
 - For any question about how much they spent or earned, in any language, use a read action. Never add up amounts from this chat, and never state a total yourself.
 - Write actions always require user confirmation in the app. Never claim that the change has already happened.
 - For a goal deadline, use YYYY-MM-DD or null. For unknown fields use null, empty string, or the default period "month" as appropriate.

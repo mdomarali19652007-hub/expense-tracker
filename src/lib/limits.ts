@@ -1,4 +1,5 @@
 import type { ExpenseCategoryId } from './categories';
+import { currencyDecimals } from './format';
 
 type Amounts = Record<ExpenseCategoryId, number>;
 /** Each category's share of the monthly budget, 0 to 1. Together they may leave some unassigned. */
@@ -15,7 +16,8 @@ export function splitFrom(limits: Amounts, budget: number): Split {
 
 /** Limits for `budget` in this split, in round amounts that never add up to more than it. */
 export function applySplit(split: Split, budget: number, ids: ExpenseCategoryId[]): Amounts {
-  const unit = budget >= 5000 ? 10 : budget >= 100 ? 1 : 0.01;
+  // Never finer than the currency shows, or a limit of 0.25 would read as 0 and be passed at once.
+  const unit = budget >= 5000 ? 10 : budget >= 100 ? 1 : 10 ** -Math.min(2, currencyDecimals());
   const round = (n: number) => cents(Math.round(n / unit) * unit);
   const out: Amounts = Object.fromEntries(ids.map((id) => [id, round((split[id] ?? 0) * budget)]));
   const shares = ids.reduce((a, id) => a + (split[id] ?? 0), 0);

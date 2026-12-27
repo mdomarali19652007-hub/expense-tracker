@@ -104,3 +104,36 @@ test('nothing to show falls back to a sentence, and an empty period never divide
   const goal = answerCard(act('goal_status'), ctx({ goals: [{ id: 'g', name: 'Laptop', target: 20000, saved: 5000, icon: 'x', color: '#000' }] }));
   assert.equal(plain(goal.rows[0].detail), '25% of ৳20,000');
 });
+
+test('removing the monthly budget also drops the money carried into it', () => {
+  const { carriedInto, startRollover, withBudget } = require('../.test-build/rollover.js');
+  const november = startRollover(1000, new Date(2026, 10, 1));
+  assert.equal(carriedInto(november, transactions, NOW), 100);
+  const removed = withBudget(november, 0, NOW);
+  assert.equal(carriedInto(removed, transactions, NOW), 0);
+  assert.equal(carriedInto(removed, transactions, new Date(2027, 0, 5)), 0);
+  assert.equal(carriedInto(withBudget(removed, 2000, NOW), transactions, NOW), 100);
+});
+
+test('a budget or limit of 0 is described as removing it', () => {
+  const { describePendingAction } = require('../.test-build/ai-actions.js');
+  assert.match(describePendingAction(act('set_monthly_budget', { amount: 0 })), /^Remove your monthly budget/);
+  assert.match(describePendingAction(act('set_category_budget', { amount: 0, category: 'food' })), /^Remove the .+ limit/);
+  assert.match(describePendingAction(act('set_monthly_budget', { amount: 500 })), /500/);
+});
+
+test('a tiny budget never makes limits smaller than the currency can show', () => {
+  const { applySplit, sumOf } = require('../.test-build/limits.js');
+  const { setCurrency } = require('../.test-build/format.js');
+  const split = { food: 0.26, transport: 0.09, bills: 0.65 };
+  const ids = Object.keys(split);
+  setCurrency('BDT');
+  for (const budget of [0, 1, 7, 50, 99, 100, 5000]) {
+    const limits = applySplit(split, budget, ids);
+    assert.ok(Object.values(limits).every(Number.isInteger), `${budget}: ${JSON.stringify(limits)}`);
+    assert.ok(sumOf(limits) <= budget, `${budget}: ${JSON.stringify(limits)}`);
+  }
+  setCurrency('USD');
+  assert.deepEqual(applySplit(split, 10, ids), { food: 2.6, transport: 0.9, bills: 6.5 });
+  setCurrency('BDT');
+});

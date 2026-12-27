@@ -46,6 +46,8 @@ export function carriedInto(r: Rollover | null, txs: Tx[], now = new Date()): nu
     budget = r.budgets[k] ?? budget;
     carried = Math.max(0, carried + budget - (spent[k] ?? 0));
   }
+  // Without a budget this month there is nothing to add the leftover to.
+  if (!(r.budgets[keyOf(now)] ?? budget)) return 0;
   return Math.round(carried * 100) / 100;
 }
 
