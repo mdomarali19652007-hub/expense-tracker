@@ -45,6 +45,18 @@ jobs:
             exit 1
           fi
 
+      # EAS runs app.config.ts again on its own servers, which never see this job's
+      # variables. Only values in the eas.json build profile are passed on to them.
+      - name: Give EAS the build number
+        run: |
+          node -e '
+            const fs = require("node:fs");
+            const eas = JSON.parse(fs.readFileSync("eas.json", "utf8"));
+            const { TALLY_BUILD_NUMBER, TALLY_BUILD_ATTEMPT } = process.env;
+            eas.build.preview.env = { ...eas.build.preview.env, TALLY_BUILD_NUMBER, TALLY_BUILD_ATTEMPT };
+            fs.writeFileSync("eas.json", JSON.stringify(eas, null, 2) + "\n");
+          '
+
       - name: Build signed Android APK with EAS
         run: npx eas-cli@latest build --platform android --profile preview --non-interactive --wait --json > "$RUNNER_TEMP/eas-build.json"
 
@@ -56,6 +68,18 @@ jobs:
           test "$(stat -c%s "$RUNNER_TEMP/Tally.apk")" -gt 524288
           unzip -tq "$RUNNER_TEMP/Tally.apk"
           echo "apk_url=$APK_URL" >> "$GITHUB_OUTPUT"
+
+      # A manifest that promises a higher versionCode than the APK has makes the app
+      # offer the same update forever, so never publish one.
+      - name: Check the APK has the announced versionCode
+        run: |
+          EXPECTED=$((100000 + GITHUB_RUN_NUMBER * 100 + GITHUB_RUN_ATTEMPT))
+          AAPT2="$(ls "$ANDROID_HOME"/build-tools/*/aapt2 | sort -V | tail -1)"
+          ACTUAL="$("$AAPT2" dump badging "$RUNNER_TEMP/Tally.apk" | sed -n "s/^package:.* versionCode='\([0-9]*\)'.*/\1/p")"
+          if [ "$ACTUAL" != "$EXPECTED" ]; then
+            echo "::error::The APK has versionCode '$ACTUAL' but the release would announce $EXPECTED."
+            exit 1
+          fi
 
       - name: Prepare release manifest
         id: release
