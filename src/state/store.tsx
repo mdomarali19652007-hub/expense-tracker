@@ -9,6 +9,9 @@ import { buildSeed, SEED_BUDGETS } from './seed';
 import { carriedInto, switchRollover, withBudget, type Rollover } from '@/lib/rollover';
 import { splitFrom, type Split } from '@/lib/limits';
 import { restoreBackup, type Backup } from '@/lib/backup';
+import { categorizeFromRules, parseAutomationRules, triggeredSpendingRules } from '@/lib/automation-rules';
+import { notificationPermission, notifyNow } from '@/lib/notify';
+import { useSettings } from './settings';
 
 type State = {
   loaded: boolean;
@@ -35,6 +38,7 @@ type Action =
   | { type: 'loadError'; message: string }
   | { type: 'add'; tx: Omit<Tx, 'id'>; id: string }
   | { type: 'remove'; id: string }
+  | { type: 'restoreTransaction'; tx: Tx; recurringRules: RecurringRule[] }
   | { type: 'update'; id: string; patch: Partial<Omit<Tx, 'id'>> }
   | { type: 'limits'; budgets: Record<ExpenseCategoryId, number>; split: Split }
   | { type: 'monthlyBudget'; total: number; rollover: Rollover | null; budgets: Record<ExpenseCategoryId, number>; split: Split }
@@ -81,6 +85,12 @@ function reducer(state: State, action: Action): State {
         txs: state.txs.filter((t) => t.id !== action.id),
         recurringRules: state.recurringRules.map((r) => (r.sourceId === action.id ? { ...r, active: false } : r)),
       };
+    case 'restoreTransaction':
+      return {
+        ...state,
+        txs: [action.tx, ...state.txs.filter((tx) => tx.id !== action.tx.id)].sort((a, b) => b.date.localeCompare(a.date)),
+        recurringRules: state.recurringRules.map((rule) => action.recurringRules.find((saved) => saved.id === rule.id) ?? rule),
+      };
     case 'update':
       return { ...state, txs: state.txs.map((t) => (t.id === action.id ? { ...t, ...action.patch } : t)).sort((a, b) => b.date.localeCompare(a.date)) };
     case 'monthlyBudget':
@@ -103,12 +113,14 @@ function reducer(state: State, action: Action): State {
       return { ...state, recurringRules: state.recurringRules.map((r) => r.id === action.id ? { ...r, active: false } : r) };
   }
 }
-
 type StoreValue = State & {
   add: (tx: Omit<Tx, 'id'>) => string;
   remove: (id: string) => void;
   /** Waits for SQLite before updating state; used when an action must report a confirmed delete. */
   removeAndWait: (id: string) => Promise<void>;
+  /** Removes added AI entries only if every persisted row is still byte-for-byte unchanged. */
+  removeAddedTransactions: (transactions: Tx[]) => Promise<void>;
+  restoreTransaction: (tx: Tx, recurringRules: RecurringRule[]) => Promise<void>;
   update: (id: string, patch: Partial<Omit<Tx, 'id'>>) => void;
   /** Saves these limits together, and the split they make. The monthly budget stays as it is. */
   saveLimits: (limits: Record<ExpenseCategoryId, number>) => Promise<void>;
@@ -129,14 +141,14 @@ type StoreValue = State & {
   retryLoad: () => Promise<void>;
   begin: (data: 'keep' | 'fresh' | 'sample', budgets: Record<ExpenseCategoryId, number>) => Promise<void>;
   saveCategory: (data: { id?: string; label: string; icon: IconName; color: string; kind: CategoryKind }) => Promise<void>;
-  /** Moves the category's transactions and schedules to `moveTo` (same kind), then deletes it. Keeps the last of each kind. */
+  /** Moves a category's transactions and schedules to a fallback category, then deletes it. Keeps the last of each kind. */
   deleteCategory: (id: string, moveTo: string) => Promise<void>;
-  saveGoal: (data: Omit<Goal, 'id' | 'createdAt' | 'saved'> & { id?: string; saved?: number }) => Promise<void>;
+  saveGoal: (data: Omit<Goal, 'id' | 'createdAt' | 'saved'> & { id?: string; saved?: number }) => Promise<string>;
   /** Adds (or, with a negative amount, takes out) money from a goal. */
   contribute: (id: string, amount: number) => Promise<void>;
   deleteGoal: (id: string) => Promise<void>;
+  deleteGoalIfUnchanged: (id: string, expected: Pick<Goal, 'name' | 'target' | 'saved' | 'icon' | 'color' | 'deadline'>) => Promise<void>;
 };
-
 const StoreCtx = createContext<StoreValue | null>(null);
 
 /** Ids are time-based for readable sorting; the random tail keeps two made in one millisecond apart. */
@@ -144,7 +156,10 @@ const newId = (prefix: string) => `${prefix}-${Date.now()}-${Math.random().toStr
 
 export function StoreProvider({ children }: { children: ReactNode }) {
   const db = useSQLiteContext();
+  const settings = useSettings();
   const [state, dispatch] = useReducer(reducer, initialState);
+  const automationClaims = useRef(new Set<string>());
+  const invalidAutomationLogged = useRef(false);
 
   // Categories go into their module registry before the state that refers to them.
   const load = (data: Awaited<ReturnType<typeof loadAll>>) => {
@@ -184,8 +199,36 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     ...state,
     add: (tx) => {
       const id = newId('tx');
-      dispatch({ type: 'add', tx, id });
-      persist(insertTx(db, { ...tx, id }));
+      const parsedRules = parseAutomationRules(settings.aiAutomationRules);
+      let savedTx = tx;
+      if (parsedRules.valid) {
+        savedTx = categorizeFromRules(tx, parsedRules.rules, state.categories.filter((item) => item.kind === 'expense').map((item) => item.id));
+      } else if (!invalidAutomationLogged.current) {
+        invalidAutomationLogged.current = true;
+        console.warn(parsedRules.error);
+      }
+      const firedRules = parsedRules.valid ? triggeredSpendingRules(parsedRules.rules, savedTx, state.txs, new Date()) : [];
+      const alerts = firedRules.filter((rule) => {
+        const today = new Date();
+        const month = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}`;
+        const claim = rule.type === 'monthly_spending_threshold' ? `${rule.id}:${month}` : `${rule.id}:${id}`;
+        if (automationClaims.current.has(claim)) return false;
+        automationClaims.current.add(claim);
+        return true;
+      });
+      dispatch({ type: 'add', tx: savedTx, id });
+      persist(insertTx(db, { ...savedTx, id }));
+      if (alerts.length) {
+        void notificationPermission(false).then(async (allowed) => {
+          if (!allowed) return;
+          for (const rule of alerts) {
+            const body = rule.type === 'transaction_threshold'
+              ? 'A new expense met a transaction threshold you configured.'
+              : 'Recorded spending reached a monthly threshold you configured.';
+            await notifyNow('Tally automation alert', body, 'budget');
+          }
+        }).catch((error) => console.warn('Could not deliver a Tally automation alert', error));
+      }
       return id;
     },
     remove: (id) => {
@@ -195,6 +238,33 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     removeAndWait: async (id) => {
       await deleteTx(db, id);
       dispatch({ type: 'remove', id });
+    },
+    removeAddedTransactions: async (transactions) => {
+      await db.withTransactionAsync(async () => {
+        for (const tx of transactions) {
+          const row = await db.getFirstAsync<{
+            id: string; title: string; amount: number; category: string; type: string; date: string;
+            method: string; account_id: string | null; to_account_id: string | null; note: string | null;
+          }>('SELECT id, title, amount, category, type, date, method, account_id, to_account_id, note FROM transactions WHERE id = ?', tx.id);
+          if (!row || row.title !== tx.title || row.amount !== tx.amount || row.category !== tx.category
+            || row.type !== tx.type || row.date !== tx.date || row.method !== tx.method
+            || (row.account_id ?? undefined) !== tx.accountId || (row.to_account_id ?? undefined) !== tx.toAccountId
+            || (row.note ?? undefined) !== tx.note) {
+            throw new Error('At least one transaction changed after it was added. Undo stopped without removing or overwriting newer data.');
+          }
+        }
+        for (const tx of transactions) await deleteTx(db, tx.id);
+      });
+      for (const tx of transactions) dispatch({ type: 'remove', id: tx.id });
+    },
+    restoreTransaction: async (tx, recurringRules) => {
+      await db.withTransactionAsync(async () => {
+        const existing = await db.getFirstAsync<{ id: string }>('SELECT id FROM transactions WHERE id = ?', tx.id);
+        if (existing) throw new Error('This transaction already exists, so Undo did not overwrite it.');
+        await insertTx(db, tx);
+        for (const rule of recurringRules) await setRecurringActive(db, rule.id, rule.active);
+      });
+      dispatch({ type: 'restoreTransaction', tx, recurringRules });
     },
     update: (id, patch) => {
       const current = state.txs.find((t) => t.id === id);
@@ -249,7 +319,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       while (firstDue <= anchor) firstDue = nextOccurrence(firstDue, frequency);
       const rule: RecurringRule = {
         id: newId('rule'), sourceId: tx.id, title: tx.title, amount: tx.amount, category: tx.category,
-        type: tx.type, method: tx.method, accountId: tx.accountId ?? (tx.method === 'cash' ? 'account-cash' : tx.method === 'card' ? 'account-card' : 'account-bank'),
+        type: tx.type, method: tx.method,
+        accountId: tx.accountId ?? (tx.method === 'cash' ? 'account-cash' : tx.method === 'card' ? 'account-card' : 'account-bank'),
         note: tx.note, frequency, nextDate: firstDue.toISOString(), active: true,
       };
       await insertRecurringRule(db, rule);
@@ -269,38 +340,31 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     },
     eraseAll: async () => {
       await replaceAllData(db, []);
-      const data = await loadAll(db);
-      load(data);
+      load(await loadAll(db));
     },
     retryLoad: async () => {
       try {
-        const data = await loadAll(db);
-        load(data);
+        load(await loadAll(db));
       } catch (e) {
         console.warn('Could not retry data load', e);
         dispatch({ type: 'loadError', message: 'Still unable to load your data. Please try again.' });
       }
     },
     loadSample: async () => {
-      const txs = buildSeed();
-      await replaceAllData(db, txs);
-      const data = await loadAll(db);
-      load(data);
+      await replaceAllData(db, buildSeed());
+      load(await loadAll(db));
     },
     begin: async (data, budgets) => {
       if (data === 'keep') {
         await replaceBudgets(db, budgets);
       } else {
-        const txs = data === 'sample' ? buildSeed() : [];
-        await replaceAllData(db, txs, budgets);
+        await replaceAllData(db, data === 'sample' ? buildSeed() : [], budgets);
       }
-      const next = await loadAll(db);
-      load(next);
+      load(await loadAll(db));
     },
     saveCategory: async ({ id, ...data }) => {
       const category: Category = { id: id ?? newId('cat'), ...data, custom: !id || !isBuiltIn(id) };
       await insertCategory(db, category);
-      // A built-in has no saved row until its first edit.
       const exists = state.categories.some((c) => c.id === category.id);
       const categories = exists
         ? state.categories.map((c) => (c.id === category.id ? category : c))
@@ -338,6 +402,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       };
       await upsertGoal(db, goal);
       dispatch({ type: 'goals', goals: current ? state.goals.map((g) => (g.id === id ? goal : g)) : [...state.goals, goal] });
+      return goal.id;
     },
     contribute: async (id, amount) => {
       const current = state.goals.find((g) => g.id === id);
@@ -349,6 +414,19 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     deleteGoal: async (id) => {
       await deleteGoalRow(db, id);
       dispatch({ type: 'goals', goals: state.goals.filter((g) => g.id !== id) });
+    },
+    deleteGoalIfUnchanged: async (id, expected) => {
+      await db.withTransactionAsync(async () => {
+        const row = await db.getFirstAsync<{
+          name: string; target: number; saved: number; icon: string; color: string; deadline: string | null;
+        }>('SELECT name, target, saved, icon, color, deadline FROM goals WHERE id = ?', id);
+        if (!row || row.name !== expected.name || row.target !== expected.target || row.saved !== expected.saved
+          || row.icon !== expected.icon || row.color !== expected.color || (row.deadline ?? undefined) !== expected.deadline) {
+          throw new Error('This goal changed after it was created. Undo stopped without deleting the updated goal.');
+        }
+        await deleteGoalRow(db, id);
+      });
+      dispatch({ type: 'goals', goals: state.goals.filter((goal) => goal.id !== id) });
     },
   };
   return <StoreCtx.Provider value={value}>{children}</StoreCtx.Provider>;

@@ -16,7 +16,9 @@ import { useStore } from '@/state/store';
 import { F, useAppTheme } from '@/theme/theme';
 
 const REMINDER_HOURS = [19, 20, 21, 22];
-const hourLabel = (h: number) => `${h % 12 || 12} ${h < 12 ? 'AM' : 'PM'}`;
+const QUIET_START_HOURS = [20, 21, 22, 23];
+const QUIET_END_HOURS = [6, 7, 8, 9];
+const hourLabel = (h: number) => String(h % 12 || 12) + ' ' + (h < 12 ? 'AM' : 'PM');
 
 export default function SettingsScreen() {
   const { colors } = useAppTheme();
@@ -24,6 +26,8 @@ export default function SettingsScreen() {
   const { txs, eraseAll, loadSample } = useStore();
   const backup = useBackup();
   const [name, setName] = useState(settings.name);
+  const [aiInstructions, setAiInstructions] = useState(settings.aiCustomInstructions);
+  const [aiInstructionsSaved, setAiInstructionsSaved] = useState(false);
   const [currencyOpen, setCurrencyOpen] = useState(false);
   const [search, setSearch] = useState('');
   const [ask, setAsk] = useState<'erase' | 'sample' | 'unlock' | null>(null);
@@ -61,7 +65,7 @@ export default function SettingsScreen() {
   };
 
   /** Turning a notification toggle on asks for permission; if refused, the toggle stays off. */
-  const toggleNotify = async (key: 'budgetAlerts' | 'billReminders' | 'dailyReminder', on: boolean) => {
+  const toggleNotify = async (key: 'budgetAlerts' | 'billReminders' | 'dailyReminder' | 'smartCheckups', on: boolean) => {
     if (on && !(await notificationPermission(true))) {
       setNotifDenied(true);
       return;
@@ -122,9 +126,99 @@ export default function SettingsScreen() {
             <DataRow icon="repeat" label="Recurring transactions" onPress={() => router.push('/recurring')} />
             <DataRow icon="pricetags-outline" label="Categories" onPress={() => router.push('/categories')} />
             <DataRow icon="sparkles-outline" label="AI chat" onPress={() => router.push('/ai-setup')} />
+            <DataRow icon="options-outline" label="Automation rules" onPress={() => router.push('/ai-automation' as never)} />
+            <DataRow icon="bulb-outline" label="AI memory" onPress={() => router.push('/ai-memory' as never)} />
+            <DataRow icon="time-outline" label="AI activity log" onPress={() => router.push('/ai-activity' as never)} />
             <DataRow icon="flag-outline" label="Savings goals" onPress={() => router.push('/goals')} />
             <DataRow icon="document-text-outline" label="Monthly reports" onPress={() => router.push('/reports')} />
             <DataRow icon="share-outline" label="Export" onPress={() => router.push('/export')} />
+          </Card>
+        </Section>
+
+        <Section title="Tally AI personalization">
+          <Card style={{ gap: 14 }}>
+            <View style={{ gap: 8 }}>
+              <T variant="bodyStrong">Tone</T>
+              <View style={styles.optionsRow}>
+                {([
+                  ['friendly', 'Friendly'],
+                  ['professional', 'Professional'],
+                  ['casual', 'Casual'],
+                ] as const).map(([value, label]) => (
+                  <Chip key={value} label={label} on={settings.aiTone === value} onPress={() => settings.set('aiTone', value)} />
+                ))}
+              </View>
+            </View>
+            <View style={{ gap: 8 }}>
+              <T variant="bodyStrong">Response length</T>
+              <View style={styles.optionsRow}>
+                {([
+                  ['brief', 'Brief'],
+                  ['balanced', 'Balanced'],
+                  ['detailed', 'Detailed'],
+                ] as const).map(([value, label]) => (
+                  <Chip key={value} label={label} on={settings.aiDetail === value} onPress={() => settings.set('aiDetail', value)} />
+                ))}
+              </View>
+            </View>
+            <View style={{ gap: 8 }}>
+              <T variant="bodyStrong">Proactivity</T>
+              <View style={styles.optionsRow}>
+                {([
+                  ['low', 'Only when asked'],
+                  ['balanced', 'Relevant tips'],
+                  ['high', 'More proactive'],
+                ] as const).map(([value, label]) => (
+                  <Chip key={value} label={label} on={settings.aiProactivity === value} onPress={() => settings.set('aiProactivity', value)} />
+                ))}
+              </View>
+              <T variant="caption" color={colors.inkSoft}>Suggestions never change financial records without your confirmation.</T>
+            </View>
+            <View style={{ gap: 8 }}>
+              <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+                <T variant="bodyStrong">Your instructions</T>
+                <T variant="caption" color={aiInstructionsSaved ? colors.pos : colors.inkSoft}>
+                  {aiInstructionsSaved ? 'Saved' : `${aiInstructions.length}/500`}
+                </T>
+              </View>
+              <TextInput
+                value={aiInstructions}
+                onChangeText={(value) => {
+                  setAiInstructions(value.slice(0, 500));
+                  setAiInstructionsSaved(false);
+                }}
+                maxLength={500}
+                multiline
+                placeholder="For example: Use simple language and show amounts in a small table."
+                placeholderTextColor={colors.inkFaint}
+                accessibilityLabel="Custom AI communication instructions"
+                style={[styles.input, styles.multilineInput, { color: colors.ink, backgroundColor: colors.surfaceAlt }, webInput]}
+              />
+              <View style={styles.optionsRow}>
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={() => {
+                    settings.set('aiCustomInstructions', aiInstructions);
+                    setAiInstructionsSaved(true);
+                  }}
+                  style={[styles.preferenceButton, { backgroundColor: colors.ink }]}>
+                  <T variant="label" color={colors.bg}>Save instructions</T>
+                </Pressable>
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={() => {
+                    setAiInstructions('');
+                    settings.set('aiCustomInstructions', '');
+                    setAiInstructionsSaved(false);
+                  }}
+                  style={[styles.preferenceButton, { backgroundColor: colors.surfaceAlt }]}>
+                  <T variant="label">Clear</T>
+                </Pressable>
+              </View>
+              <T variant="caption" color={colors.inkFaint}>
+                These are communication preferences only. They cannot grant permissions or override Tally’s privacy and safety rules.
+              </T>
+            </View>
           </Card>
         </Section>
 
@@ -156,6 +250,25 @@ export default function SettingsScreen() {
                   {REMINDER_HOURS.map((h) => (
                     <Chip key={h} label={hourLabel(h)} on={settings.reminderHour === h} onPress={() => settings.set('reminderHour', h)} />
                   ))}
+                </View>
+              ) : null}
+              <ToggleRow icon="sparkles-outline" label="Smart spending checkups" value={settings.smartCheckups} onChange={(v) => toggleNotify('smartCheckups', v)} />
+              <ToggleRow icon="moon-outline" label="Quiet hours" value={settings.quietHoursEnabled} onChange={(v) => settings.set('quietHoursEnabled', v)} />
+              {settings.quietHoursEnabled ? (
+                <View style={{ gap: 8, paddingHorizontal: 16, paddingBottom: 10 }}>
+                  <T variant="caption" color={colors.inkSoft}>Start</T>
+                  <View style={styles.hours}>
+                    {QUIET_START_HOURS.map((h) => (
+                      <Chip key={h} label={hourLabel(h)} on={settings.quietHoursStart === h} onPress={() => settings.set('quietHoursStart', h)} />
+                    ))}
+                  </View>
+                  <T variant="caption" color={colors.inkSoft}>End</T>
+                  <View style={styles.hours}>
+                    {QUIET_END_HOURS.map((h) => (
+                      <Chip key={h} label={hourLabel(h)} on={settings.quietHoursEnd === h} onPress={() => settings.set('quietHoursEnd', h)} />
+                    ))}
+                  </View>
+                  <T variant="caption" color={colors.inkFaint}>Notifications during this window are deferred until it ends.</T>
                 </View>
               ) : null}
             </Card>
@@ -425,10 +538,13 @@ const styles = StyleSheet.create({
   top: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 18, paddingTop: 10, paddingBottom: 4 },
   content: { paddingHorizontal: 18, paddingBottom: 48, width: '100%', maxWidth: 560, alignSelf: 'center' },
   input: { fontFamily: F.body, fontSize: 15, height: 46, borderRadius: 14, paddingHorizontal: 14 },
+  multilineInput: { height: 96, paddingTop: 12, paddingBottom: 12, textAlignVertical: 'top' },
+  preferenceButton: { borderRadius: 999, paddingHorizontal: 16, paddingVertical: 10 },
   rowBtn: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingVertical: 10 },
   symbol: { width: 40, height: 40, borderRadius: 20, alignItems: 'center', justifyContent: 'center' },
   currencyRow: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 10 },
   sep: { height: StyleSheet.hairlineWidth },
   hint: { marginTop: 8, marginLeft: 6 },
   hours: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, paddingLeft: 52, paddingBottom: 10 },
+  optionsRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
 });

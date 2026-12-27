@@ -6,6 +6,7 @@ import { methodFor, type AiEntry, type EntryCard } from '@/lib/ai-entry';
 import { expenseCategories, incomeCategories, useCategory } from '@/lib/categories';
 import { currencyDecimals, currencySymbol, dayLabel, money } from '@/lib/format';
 import { addDays, startOfDay, type RecurringFrequency, type Tx } from '@/lib/stats';
+import { findPossibleDuplicate } from '@/lib/financial-intelligence';
 import { useStore } from '@/state/store';
 import { F, useAppTheme } from '@/theme/theme';
 import { TransactionRow } from './transaction-row';
@@ -72,13 +73,21 @@ export function EntryCardView({
   }
 
   const many = entries.length > 1;
+  const possibleDuplicates = entries.flatMap((entry) => {
+    const match = findPossibleDuplicate(entry.tx, txs);
+    return match ? [{ candidate: entry.tx, match }] : [];
+  });
   const set = (i: number, next: AiEntry) => onChange(entries.map((e, n) => (n === i ? next : e)));
   const remove = (i: number) => {
     setOpen(null);
     onChange(entries.filter((_, n) => n !== i));
   };
-  const ready = entries.every((e) => e.tx.amount > 0);
-  const addLabel = many ? `Add all ${entries.length}` : `Add ${entries[0].tx.type}`;
+  const ready = entries.length > 0 && entries.every((entry) =>
+    entry.tx.amount > 0 && (entry.tx.type !== 'transfer' || (!!entry.tx.accountId && !!entry.tx.toAccountId && entry.tx.accountId !== entry.tx.toAccountId)),
+  );
+  const missingTransfer = entries.some((entry) => entry.tx.type === 'transfer'
+    && (!entry.tx.accountId || !entry.tx.toAccountId || entry.tx.accountId === entry.tx.toAccountId));
+  const addLabel = many ? 'Add all ' + entries.length : entries[0] ? 'Add ' + entries[0].tx.type : 'Add';
 
   return (
     <Card style={styles.card}>
@@ -87,13 +96,32 @@ export function EntryCardView({
           {many && open !== i ? (
             <SummaryRow entry={entry} onPress={() => setOpen(i)} />
           ) : (
-            <EntryForm entry={entry} onChange={(e) => set(i, e)} onClose={many ? () => setOpen(null) : undefined} onRemove={many ? () => remove(i) : undefined} />
+            <EntryForm
+              entry={entry}
+              onChange={(e) => set(i, e)}
+              onClose={many ? () => setOpen(null) : undefined}
+              onRemove={many ? () => remove(i) : undefined}
+            />
           )}
         </View>
       ))}
+      {possibleDuplicates.length ? (
+        <View style={{ gap: 8, marginTop: 10, padding: 10, borderRadius: 14, backgroundColor: `${colors.neg}14` }}>
+          <T variant="bodyStrong" color={colors.neg}>Possible existing match</T>
+          <T variant="caption" color={colors.inkSoft}>
+            Compare this proposal with your local history before adding; similar amount, title and date do not prove it is a duplicate.
+          </T>
+          {possibleDuplicates.map(({ candidate, match }) => (
+            <View key={match.id} style={{ gap: 4 }}>
+              <T variant="caption">{candidate.title} · {money(candidate.amount)}</T>
+              <TransactionRow tx={match} showDate />
+            </View>
+          ))}
+        </View>
+      ) : null}
       {ready ? null : (
         <T variant="caption" color={colors.neg} style={{ marginTop: 8 }}>
-          Enter an amount above zero.
+          {missingTransfer ? 'Choose two different accounts for each transfer before adding.' : 'Enter an amount above zero.'}
         </T>
       )}
       <View style={styles.buttons}>
@@ -117,7 +145,7 @@ export function EntryCardView({
   );
 }
 
-/** One line per entry when there are several; tapping it opens its form. */
+
 function SummaryRow({ entry: { tx, repeat }, onPress }: { entry: AiEntry; onPress: () => void }) {
   const { colors } = useAppTheme();
   const { accounts } = useStore();

@@ -8,6 +8,7 @@ import { ConfirmSheet } from '@/components/confirm';
 import { Backdrop } from '@/components/motion';
 import { Card, IconButton, Money, PressScale, T } from '@/components/ui';
 import type { IconName } from '@/lib/categories';
+import { estimateGoals } from '@/lib/financial-intelligence';
 import { money, shortDate } from '@/lib/format';
 import type { Goal } from '@/lib/stats';
 import { useStore } from '@/state/store';
@@ -24,7 +25,8 @@ const newGoal = () => router.push('/goal-form');
 
 export default function Goals() {
   const { colors } = useAppTheme();
-  const { goals, deleteGoal } = useStore();
+  const { goals, txs, deleteGoal } = useStore();
+  const goalEstimates = estimateGoals(goals, txs, new Date());
   const [deleting, setDeleting] = useState<Goal | null>(null);
   const totalSaved = goals.reduce((a, g) => a + g.saved, 0);
   return (
@@ -95,6 +97,12 @@ export default function Goals() {
                       {perMonth ? ` · about ${money(perMonth, { cents: false })}/month` : ''}
                     </T>
                   </View>
+                  {(() => {
+                    const estimate = goalEstimates.find((item) => item.goalId === g.id);
+                    return estimate && estimate.status !== 'complete'
+                      ? <T variant="caption" color={estimate.status === 'at_risk_estimate' ? colors.neg : colors.inkSoft}>{estimate.explanation}</T>
+                      : null;
+                  })()}
                   <View style={styles.row}>
                     <PressScale containerStyle={{ flex: 1 }} onPress={() => router.push({ pathname: '/goal/[id]', params: { id: g.id } })} style={[styles.action, { backgroundColor: colors.ink }]}>
                       <T variant="label" color={colors.bg}>

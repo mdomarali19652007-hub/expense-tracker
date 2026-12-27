@@ -3,6 +3,8 @@ import { createContext, useCallback, useContext, useEffect, useState, type React
 
 import { DEFAULT_CURRENCY } from '@/lib/currency';
 import { setCurrency } from '@/lib/format';
+import { DEFAULT_AI_PERSONALIZATION, normalizeAiPersonalization, restoreAiPersonalization } from '@/lib/ai-personalization';
+import { parseAutomationRules } from '@/lib/automation-rules';
 
 export type ThemePref = 'system' | 'light' | 'dark';
 
@@ -23,6 +25,21 @@ export type Settings = {
   /** Ask for the PIN (or fingerprint) on open. The PIN itself lives in SecureStore. */
   lock: boolean;
   lockBiometric: boolean;
+  /** Whether the AI may use encrypted, on-device memory between chats. */
+  aiMemoryEnabled: boolean;
+  /** Local adaptive spending checkups and anomaly notifications. */
+  smartCheckups: boolean;
+  /** Defer local notifications during the selected quiet window. */
+  quietHoursEnabled: boolean;
+  quietHoursStart: number;
+  quietHoursEnd: number;
+  /** AI activity-log retention in days. Zero means keep until manually cleared. */
+  aiLogRetentionDays: 0 | 30 | 90 | 365;
+  aiTone: 'friendly' | 'professional' | 'casual';
+  aiDetail: 'brief' | 'balanced' | 'detailed';
+  aiProactivity: 'low' | 'balanced' | 'high';
+  aiCustomInstructions: string;
+  aiAutomationRules: string;
 };
 
 const DEFAULTS: Settings = {
@@ -36,9 +53,20 @@ const DEFAULTS: Settings = {
   reminderHour: 21,
   lock: false,
   lockBiometric: false,
+  aiMemoryEnabled: true,
+  smartCheckups: true,
+  quietHoursEnabled: false,
+  quietHoursStart: 22,
+  quietHoursEnd: 8,
+  aiLogRetentionDays: 0,
+  aiTone: DEFAULT_AI_PERSONALIZATION.tone,
+  aiDetail: DEFAULT_AI_PERSONALIZATION.detail,
+  aiProactivity: DEFAULT_AI_PERSONALIZATION.proactivity,
+  aiCustomInstructions: DEFAULT_AI_PERSONALIZATION.customInstructions,
+  aiAutomationRules: '[]',
 };
 
-const FLAGS = ['onboarded', 'budgetAlerts', 'billReminders', 'dailyReminder', 'lock', 'lockBiometric'] as const;
+const FLAGS = ['onboarded', 'budgetAlerts', 'billReminders', 'dailyReminder', 'lock', 'lockBiometric', 'aiMemoryEnabled', 'smartCheckups', 'quietHoursEnabled'] as const;
 
 type SettingsValue = Settings & {
   set: <K extends keyof Settings>(key: K, value: Settings[K]) => void;
@@ -62,14 +90,31 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
     const next = { ...DEFAULTS };
     for (const r of rows) {
       if (r.key === 'name') next.name = r.value;
+      if (r.key === 'aiAutomationRules') next.aiAutomationRules = r.value;
       if (r.key === 'currency') next.currency = r.value;
       if (r.key === 'reminderHour') {
         const h = Number(r.value);
         if (Number.isInteger(h) && h >= 0 && h < 24) next.reminderHour = h;
       }
-      if ((FLAGS as readonly string[]).includes(r.key)) next[r.key as (typeof FLAGS)[number]] = r.value === 'true';
+      if (r.key === 'quietHoursStart' || r.key === 'quietHoursEnd') {
+        const h = Number(r.value);
+        if (Number.isInteger(h) && h >= 0 && h < 24) {
+          if (r.key === 'quietHoursStart') next.quietHoursStart = h;
+          else next.quietHoursEnd = h;
+        }
+      }
+      if (r.key === 'aiLogRetentionDays') {
+        const days = Number(r.value);
+        if (days === 0 || days === 30 || days === 90 || days === 365) next.aiLogRetentionDays = days;
+      }
       if (r.key === 'theme' && (r.value === 'light' || r.value === 'dark' || r.value === 'system')) next.theme = r.value;
+      if ((FLAGS as readonly string[]).includes(r.key)) next[r.key as (typeof FLAGS)[number]] = r.value === 'true';
     }
+    const aiPreferences = restoreAiPersonalization(rows);
+    next.aiTone = aiPreferences.tone;
+    next.aiDetail = aiPreferences.detail;
+    next.aiProactivity = aiPreferences.proactivity;
+    next.aiCustomInstructions = aiPreferences.customInstructions;
     setCurrency(next.currency);
     return next;
   }, [db]);
@@ -93,9 +138,20 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
     ...settings,
     reload: async () => setSettings(await read()),
     set: (key, v) => {
+      const safeValue = key === 'aiCustomInstructions'
+        ? normalizeAiPersonalization({ customInstructions: v }).customInstructions
+        : key === 'aiTone' || key === 'aiDetail' || key === 'aiProactivity'
+          ? normalizeAiPersonalization({ [key === 'aiTone' ? 'tone' : key === 'aiDetail' ? 'detail' : 'proactivity']: v })[
+              key === 'aiTone' ? 'tone' : key === 'aiDetail' ? 'detail' : 'proactivity'
+            ]
+          : v;
+      if (key === 'aiAutomationRules') {
+        const parsed = parseAutomationRules(String(v));
+        if (!parsed.valid) throw new Error(parsed.error);
+      }
       if (key === 'currency') setCurrency(v as string);
-      setSettings((s) => (s ? { ...s, [key]: v } : s));
-      db.runAsync('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)', key, String(v)).catch((e) =>
+      setSettings((s) => (s ? { ...s, [key]: safeValue } : s));
+      db.runAsync('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)', key, String(safeValue)).catch((e) =>
         console.warn('Could not save setting', e),
       );
     },

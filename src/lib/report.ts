@@ -11,7 +11,7 @@ export type MonthReport = {
   /** Change in spending against the month before, in percent. */
   expenseChange: number;
   incomeChange: number;
-  categories: { id: string; label: string; color: string; value: number; share: number }[];
+  categories: { id: string; label: string; color: string; value: number; share: number; previousValue: number; change: number | null }[];
   /** Spending per calendar day. */
   daily: number[];
   top: Tx[];
@@ -29,10 +29,20 @@ export function monthReport(all: Tx[], month: Date): MonthReport {
   const income = sum(txs, 'income');
   const expense = sum(txs, 'expense');
   const by = byCategory(txs);
+  const previousBy = byCategory(prev);
   const categories = Object.entries(by)
     .map(([id, value]) => {
       const c = categoryOf(id);
-      return { id, label: c.label, color: c.color, value: value ?? 0, share: expense ? (value ?? 0) / expense : 0 };
+      const previousValue = previousBy[id as keyof typeof previousBy] ?? 0;
+      return {
+        id,
+        label: c.label,
+        color: c.color,
+        value: value ?? 0,
+        share: expense ? (value ?? 0) / expense : 0,
+        previousValue,
+        change: previousValue > 0 ? pctChange(value ?? 0, previousValue) : value ? null : 0,
+      };
     })
     .filter((c) => c.value > 0)
     .sort((a, b) => b.value - a.value);

@@ -77,6 +77,7 @@ export const summarize = (b: Backup): BackupSummary => ({
  */
 export async function restoreBackup(db: SQLiteDatabase, b: Backup) {
   await db.withTransactionAsync(async () => {
+    await db.runAsync('DELETE FROM ai_undo_journal');
     for (const table of Object.keys(TABLES) as Table[]) {
       if (table === 'settings') {
         await db.runAsync(`DELETE FROM settings WHERE key NOT IN (${DEVICE_SETTINGS.map(() => '?').join(', ')})`, ...DEVICE_SETTINGS);

@@ -1,6 +1,6 @@
 import Ionicons from '@expo/vector-icons/Ionicons';
 import { router } from 'expo-router';
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { ScrollView, StyleSheet, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
@@ -9,16 +9,24 @@ import { ConfirmSheet } from '@/components/confirm';
 import { Backdrop } from '@/components/motion';
 import { Card, CategoryIcon, IconButton, Money, PressScale, T } from '@/components/ui';
 import { categoryOf } from '@/lib/categories';
+import { detectRecurringCandidates, type RecurringCandidate } from '@/lib/financial-intelligence';
+import { currencyDecimals, money } from '@/lib/format';
 import { useStore } from '@/state/store';
 import { useAppTheme } from '@/theme/theme';
 import type { RecurringRule } from '@/lib/stats';
 
 export default function RecurringTransactions() {
   const { colors } = useAppTheme();
-  const { recurringRules, txs, accounts, stopRecurring, setRecurringAmount } = useStore();
+  const { recurringRules, txs, accounts, stopRecurring, setRecurringAmount, addRecurring } = useStore();
   const [editingRule, setEditingRule] = useState<RecurringRule | null>(null);
   const [pendingStop, setPendingStop] = useState<RecurringRule | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [pendingSuggestion, setPendingSuggestion] = useState<RecurringCandidate | null>(null);
+  const [today] = useState(() => new Date());
+  const suggestions = useMemo(() => {
+    const recentCutoff = today.getTime() - 400 * 86_400_000;
+    return detectRecurringCandidates(txs.filter((tx) => new Date(tx.date).getTime() >= recentCutoff), recurringRules);
+  }, [txs, recurringRules, today]);
 
   const active = recurringRules.filter((rule) => rule.active);
   const stopped = recurringRules.filter((rule) => !rule.active);
@@ -53,6 +61,38 @@ export default function RecurringTransactions() {
             <Ionicons name="alert-circle" size={17} color={colors.neg} />
             <T variant="caption" color={colors.neg}>{error}</T>
           </View>
+        ) : null}
+
+        {suggestions.length > 0 ? (
+          <>
+            <View style={styles.sectionHead}>
+              <T variant="h2">Possible patterns</T>
+              <T variant="caption" color={colors.inkSoft}>{suggestions.length}</T>
+            </View>
+            <T variant="caption" color={colors.inkSoft} style={{ marginBottom: 10 }}>
+              These are local estimates from repeated transactions. Review each one; Tally never creates a schedule automatically.
+            </T>
+            <View style={{ gap: 10 }}>
+              {suggestions.map((suggestion) => (
+                <Card key={`${suggestion.title}-${suggestion.type}-${suggestion.category}`} style={{ gap: 10 }}>
+                  <View style={styles.ruleRow}>
+                    <CategoryIcon id={suggestion.category} size={42} dir={suggestion.type} />
+                    <View style={{ flex: 1, gap: 2 }}>
+                      <T variant="bodyStrong">{suggestion.title}</T>
+                      <T variant="caption" color={colors.inkSoft}>
+                        {suggestion.frequency[0].toUpperCase() + suggestion.frequency.slice(1)} · {suggestion.confidence} confidence
+                      </T>
+                    </View>
+                    <T variant="bodyStrong">{money(suggestion.amount, { cents: false })}</T>
+                  </View>
+                  <T variant="caption" color={colors.inkSoft}>{suggestion.explanation}</T>
+                  <PressScale onPress={() => setPendingSuggestion(suggestion)} style={[styles.action, { alignSelf: 'flex-start', backgroundColor: colors.ink }]}>
+                    <T variant="label" color={colors.bg}>Review schedule</T>
+                  </PressScale>
+                </Card>
+              ))}
+            </View>
+          </>
         ) : null}
 
         {recurringRules.length === 0 ? (
@@ -136,6 +176,38 @@ export default function RecurringTransactions() {
         confirmLabel="Stop schedule"
         onConfirm={confirmStop}
         onCancel={() => setPendingStop(null)}
+      />
+      <ConfirmSheet
+        visible={pendingSuggestion !== null}
+        icon="repeat-outline"
+        title="Create this recurring schedule?"
+        message={pendingSuggestion ? `${pendingSuggestion.title} · ${pendingSuggestion.frequency} · about ${money(pendingSuggestion.amount, { cents: false })} per repeat` : ''}
+        consequences={[
+          'Tally will create future local transactions from this schedule',
+          'This pattern was inferred from past transactions and may be wrong',
+          'You can stop the schedule later; no payment will be made',
+        ]}
+        confirmLabel="Create schedule"
+        onConfirm={async () => {
+          const suggestion = pendingSuggestion;
+          setPendingSuggestion(null);
+          const source = suggestion && txs.find((tx) => suggestion.transactionIds.includes(tx.id));
+          if (!suggestion || !source) {
+            setError('The source transaction is no longer available. No schedule was created.');
+            return;
+          }
+          try {
+            await addRecurring({
+              ...source,
+              title: suggestion.title,
+              amount: Number(suggestion.amount.toFixed(currencyDecimals())),
+            }, suggestion.frequency);
+            setError(null);
+          } catch {
+            setError('Could not create this schedule. No recurring rule was saved; please try again.');
+          }
+        }}
+        onCancel={() => setPendingSuggestion(null)}
       />
     </SafeAreaView>
   );
