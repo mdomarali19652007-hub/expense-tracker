@@ -157,6 +157,7 @@ export default function Insights() {
       </Card>
       </View>
 
+      {income ? (
       <View>
       <SectionHeader title="Money health" action={`${score.toFixed(1)} / 10`} />
       <Card style={{ alignItems: 'center', paddingTop: 22, gap: 18 }}>
@@ -200,10 +201,22 @@ export default function Insights() {
         ) : null}
       </Card>
       </View>
+      ) : (
+        <View>
+          <SectionHeader title="Money health" />
+          <Card style={{ alignItems: 'center', gap: 8, paddingVertical: 26 }}>
+            <Ionicons name="heart-outline" size={28} color={colors.inkFaint} />
+            <T variant="bodyStrong">Waiting for your income</T>
+            <T variant="caption" color={colors.inkSoft} style={{ textAlign: 'center' }}>Log what you earn and see how much of it you keep.</T>
+          </Card>
+        </View>
+      )}
 
       <View>
       <SectionHeader title="Spending pace" />
       <Card style={{ gap: 14 }}>
+        {monthlyBudget ? (
+          <>
         <View>
           <T variant="h2" color={paceDiff > 0 ? colors.neg : colors.pos}>
             {money(Math.abs(paceDiff), { cents: false })} {paceDiff > 0 ? 'over' : 'under'} pace
@@ -223,6 +236,13 @@ export default function Insights() {
             <T variant="caption" color={colors.inkSoft}>Even budget pace</T>
           </View>
         </View>
+          </>
+        ) : (
+          <View>
+            <T variant="h2">{money(total, { cents: false })} spent</T>
+            <T variant="caption" color={colors.inkSoft}>Set a monthly budget to see if you’re on pace.</T>
+          </View>
+        )}
         <View style={styles.stats}>
           <Stat label="Avg per day" value={money(total / len, { cents: false })} />
           <Stat label={`Biggest · ${peakLabel}`} value={money(series[peak] ?? 0, { cents: false })} />

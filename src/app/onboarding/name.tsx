@@ -18,8 +18,8 @@ export default function NameStep() {
 
   return (
     <StepFrame
-      step={2}
-      title="First things first. Your name?"
+      step={1}
+      says="What should I call you?"
       footer={<NextButton label={name.trim() ? 'Continue' : 'Skip'} onPress={next} />}>
       <TextInput
         value={name}

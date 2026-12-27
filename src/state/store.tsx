@@ -139,7 +139,11 @@ type StoreValue = State & {
   eraseAll: () => Promise<void>;
   loadSample: () => Promise<void>;
   retryLoad: () => Promise<void>;
-  begin: (data: 'keep' | 'fresh' | 'sample', budgets: Record<ExpenseCategoryId, number>) => Promise<void>;
+  /**
+   * Saves what onboarding collected. Transactions already on the phone are kept, and so are their
+   * budgets when none was chosen. `first` has its id already, so trying again can't add it twice.
+   */
+  begin: (budgets: Record<ExpenseCategoryId, number> | null, first: Tx | null) => Promise<void>;
   saveCategory: (data: { id?: string; label: string; icon: IconName; color: string; kind: CategoryKind }) => Promise<void>;
   /** Moves a category's transactions and schedules to a fallback category, then deletes it. Keeps the last of each kind. */
   deleteCategory: (id: string, moveTo: string) => Promise<void>;
@@ -354,12 +358,11 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       await replaceAllData(db, buildSeed());
       load(await loadAll(db));
     },
-    begin: async (data, budgets) => {
-      if (data === 'keep') {
-        await replaceBudgets(db, budgets);
-      } else {
-        await replaceAllData(db, data === 'sample' ? buildSeed() : [], budgets);
-      }
+    begin: async (budgets, first) => {
+      const none = Object.fromEntries(Object.keys(SEED_BUDGETS).map((id) => [id, 0])) as Record<ExpenseCategoryId, number>;
+      if (budgets) await replaceBudgets(db, budgets);
+      else if (!state.txs.length) await replaceBudgets(db, none);
+      if (first) await insertTx(db, first);
       load(await loadAll(db));
     },
     saveCategory: async ({ id, ...data }) => {

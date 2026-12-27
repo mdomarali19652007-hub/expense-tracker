@@ -33,7 +33,7 @@ export default function Welcome() {
             Tally
           </T>
           <T variant="body" color={colors.inkSoft} style={{ fontSize: 17, lineHeight: 24 }}>
-            Your money has stories. Tally takes notes, no spreadsheet needed.
+            Hi, I’m Tally! Tell me what you spend and I’ll keep track. Setup takes about a minute.
           </T>
         </View>
 
@@ -53,7 +53,7 @@ export default function Welcome() {
         {backup.note && !backup.note.ok ? (
           <T variant="caption" color={colors.neg} style={{ textAlign: 'center', marginBottom: 10 }}>{backup.note.text}</T>
         ) : null}
-        <NextButton label="Get started" onPress={() => router.push('/onboarding/name')} />
+        <NextButton label="Let’s go" onPress={() => router.push('/onboarding/name')} />
         <PressScale onPress={backup.pick} disabled={backup.busy} accessibilityRole="button" accessibilityLabel="Restore from backup" style={styles.restore}>
           <Ionicons name="cloud-download-outline" size={17} color={colors.inkSoft} />
           <T variant="bodyStrong" color={colors.inkSoft}>{backup.busy ? 'Restoring…' : 'Restore from backup'}</T>

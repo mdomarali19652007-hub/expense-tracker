@@ -20,6 +20,7 @@
     "src/lib/ai-intent.ts",
     "src/lib/ai-offline-policy.ts",
     "src/lib/ai-actions.ts",
+    "src/lib/ai-answer.ts",
     "src/lib/ai-activity-policy.ts",
     "src/lib/claim-once.ts",
     "src/lib/ai-personalization.ts",

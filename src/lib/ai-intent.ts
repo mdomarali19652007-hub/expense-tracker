@@ -1,4 +1,4 @@
-import { AI_PROVIDER_LABEL, PHOTO_MODEL, TEXT_MODEL, type AiAction, type AiContext, type AiActionType, type ChatMessage } from './ai-entry';
+import { AI_PROVIDER_LABEL, PHOTO_MODEL, TEXT_MODEL, wholeWord, type AiAction, type AiContext, type AiActionType, type ChatMessage } from './ai-entry';
 import { addDays, addMonthsClamped, periodRange, startOfDay } from './stats';
 
 const DAY_NAMES = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'];
@@ -280,6 +280,21 @@ function onlyKnownWords(rest: string, category: string | null, ctx: AiContext) {
     .every((word) => !word || naming.has(word) || KNOWN_WORDS.has(word));
 }
 
+/** The words of a Bangla or Banglish question about totals. Any other word leaves the message to the AI. */
+const BANGLA_WORDS: [RegExp, string][] = ([
+  ['এই মাসে|এ মাসে|চলতি মাসে|ei mashe|ei mase', 'this month'], ['গত মাসে|goto mashe|goto mase', 'last month'],
+  ['এই সপ্তাহে|এ সপ্তাহে|ei shoptahe|ei soptahe', 'this week'], ['গত সপ্তাহে|goto shoptahe|goto soptahe', 'last week'],
+  ['আজ|আজকে|আজকের|aj|ajke|ajker', 'today'], ['গতকাল|গতকালকে|গতকালের|gotokal|gotokalke|gotokaler', 'yesterday'],
+  ['কত|কতো|koto', 'how much'], ['খরচ|ব্যয়|khoroch|khoros|khroch', 'spend'], ['আয়', 'income'], ['মোট|সর্বমোট', 'total'], ['টাকা', 'taka'], ['আমি|আমার|ami|amar', 'i'],
+  ['করেছি|করলাম|করছি|করেছিলাম|হয়েছে|হয়েছিল|হলো|হল|korechi|korlam|korsi|korchi|holo|hoyeche|hoise|hoyese', 'did'],
+] as [string, string][]).map(([words, english]) => [new RegExp(wholeWord(words.normalize('NFC')).source, 'giu'), english]);
+const BANGLA_QUESTION = wholeWord('কত|কতো|koto');
+
+function inEnglish(text: string) {
+  const plain = text.normalize('NFC');
+  return BANGLA_QUESTION.test(plain) ? BANGLA_WORDS.reduce((out, [words, english]) => out.replace(words, english), plain) : text;
+}
+
 /** "I spent on food" or "Paid for transport" describes something to add, not a question. */
 const STATEMENT = /^\s*(?:i\s+|i['’]?ve\s+|have\s+)?(?:just\s+)?(?:spen[dt]|received|earned|made|got|had)\b/i;
 const FOLLOW_UP = /^\s*(?:and|also|now|then|what about|how about)\b/i;
@@ -314,7 +329,7 @@ function isGeneralOrAmbiguousMessage(text: string) {
 export function routeFinancialIntent(chat: ChatMessage[], ctx: AiContext): AiAction | null {
   const latestIndex = chat.findLastIndex((message) => message.from === 'user');
   if (latestIndex < 0) return null;
-  const text = chat[latestIndex].from === 'user' ? chat[latestIndex].text.trim() : '';
+  const text = chat[latestIndex].from === 'user' ? inEnglish(chat[latestIndex].text.trim()) : '';
   if (!text || STATEMENT.test(text) || isGeneralOrAmbiguousMessage(text)) return null;
   if (dateClarification(text, ctx.now)) return null;
 

@@ -1,3 +1,4 @@
+import type { AnswerCard } from './ai-answer';
 import type { Category, TxType } from './categories';
 import { CHAT_VOICE } from './copy';
 import type { Account, Goal, Method, RecurringFrequency, RecurringRule, Tx } from './stats';
@@ -92,7 +93,7 @@ export type Photo = { uri: string; base64: string; width: number; height: number
 export type EntryCard = { entries: AiEntry[]; status: 'waiting' | 'added' | 'dismissed' | 'replaced'; ids: string[] };
 export type ChatMessage =
   | { id: string; from: 'user'; text: string; photo?: Photo }
-  | { id: string; from: 'ai'; text: string; card?: EntryCard; action?: PendingAiAction; /** Local results stay visible here but are redacted from later model requests. */ localOnly?: boolean; /** Safe intent metadata for follow-up resolution; never contains calculated financial results. */ localAction?: AiAction };
+  | { id: string; from: 'ai'; text: string; card?: EntryCard; /** Figures worked out on the phone; only ever set on a `localOnly` message. */ answer?: AnswerCard; action?: PendingAiAction; /** Local results stay visible here but are redacted from later model requests. */ localOnly?: boolean; /** Safe intent metadata for follow-up resolution; never contains calculated financial results. */ localAction?: AiAction };
 export type AiReply = { text: string; entries: AiEntry[]; action: AiAction; memories: string[]; /** The entries change a card that is still waiting. */ corrects?: boolean };
 
 /** `message` is written for the user. `badKey` means the key itself needs replacing. */
@@ -178,10 +179,15 @@ const CLAIMS_DONE = /\b(added|saved|recorded|logged|updated|changed|deleted|remo
 const DATED_READS: AiActionType[] = ['monthly_summary', 'top_expenses', 'find_transactions', 'daily_breakdown', 'category_breakdown', 'category_summary'];
 const READS: AiActionType[] = [...DATED_READS, 'account_balance', 'budget_status', 'goal_status', 'recurring_insights', 'financial_forecast'];
 
-const wholeWord = (words: string) => new RegExp(`(?<![\\p{L}\\p{M}])(?:${words})(?![\\p{L}\\p{M}])`, 'iu');
+export const wholeWord = (words: string) => new RegExp(`(?<![\\p{L}\\p{M}])(?:${words})(?![\\p{L}\\p{M}])`, 'iu');
 const SAYS_TODAY = wholeWord('today|aj|ajke|ajker|আজ|আজকে|আজকের');
 const SAYS_YESTERDAY = wholeWord('yesterday|gotokal|gotokaler|গতকাল|গতকালের');
 const SAYS_UNTIL = wholeWord('until|till|since|porjonto|theke|পর্যন্ত|থেকে');
+
+/** Asking for a figure about their own money, rather than for advice. */
+const ASKS_OWN_TOTAL = (text: string) => wholeWord('how much|total|কত|কতো|koto').test(text)
+  && wholeWord('spen[dt]|spending|earn(?:ed)?|income|খরচ|ব্যয়|আয়|khoroch|khoros|khroch').test(text.normalize('NFC'))
+  && !/\p{Nd}/u.test(text) && !wholeWord('should|recommend|উচিত|uchit').test(text);
 
 /** The single day a question names, or null when it names none or more than one. */
 function namedDay(text: string, now: Date) {
@@ -278,6 +284,7 @@ action:
 - Treat "how much did I spend this week?" as an aggregate summary, not a transaction search. Phrases such as "each day", "daily", or "which day" request a daily_breakdown. Only use "find_transactions" for requests to show/list actual records or merchants.
 - For read actions, choose period week, month or all. For a custom date range, set start_date and end_date to inclusive YYYY-MM-DD dates. Use account as an account id from the list when relevant. Use category as a category id when relevant. Use query only as a short search phrase for finding records; a date/category filter can search records without a query.
 - Use "set_monthly_budget" with amount, "set_category_budget" with category id and amount, "create_goal" with name and target amount, or "delete_transaction" with a short query and optional exact date YYYY-MM-DD.
+- For any question about how much they spent or earned, in any language, use a read action. Never add up amounts from this chat, and never state a total yourself.
 - Write actions always require user confirmation in the app. Never claim that the change has already happened.
 - For a goal deadline, use YYYY-MM-DD or null. For unknown fields use null, empty string, or the default period "month" as appropriate.
 - Do not put an action in entries. Do not create a transaction entry when the user is asking to inspect, navigate, change a budget, create a savings goal or delete an existing transaction.
@@ -290,7 +297,7 @@ entries:
 - A current or ending account balance is context, not income or spending. If a top-up clears an already-negative balance, do not invent a new purchase expense for the old debt repayment. Keep the top-up as a transfer and merchant charges as expenses.
 - Before returning, check that every explicit purchase, payment, charge and deposit is represented. Combine amounts only when the text clearly describes one combined purchase.
 - Make one entry per separate purchase, payment or transfer. If one total covers several things, make one entry.
-- corrects_waiting: true only when the latest message changes or removes entries still waiting for approval; then return every entry of that card with the change made. For anything new, use false and return only the new entries, because earlier cards stay open. Never return entries that were already added or dismissed, unless they ask for them again.
+- corrects_waiting: true only when the latest message changes or removes entries still waiting for approval; then return every entry of that card with the change made. For anything new, use false and return only the new entries, because the app keeps the earlier ones on the card. Never return entries that were already added or dismissed, unless they ask for them again.
 - title: short and specific, in the language they used, such as "Lunch at Kacchi Bhai". Leave the amount and date out of it.
 - amount: a plain positive number. Read "2k" as 2000 and "1.5 lakh" as 150000.
 - category: the id that fits best, from the list for that type. Use null for a transfer.
@@ -436,6 +443,11 @@ export function toReply(raw: unknown, ctx: AiContext): AiReply {
   if (unresolvedTransfers.length) text = [text, ...unresolvedTransfers].filter(Boolean).join('\n\n');
   // The card is only a proposal, whatever the model says about it.
   const inBangla = BANGLA.test(ctx.requestText ?? '');
+  if (type === 'none' && !entries.length && ASKS_OWN_TOTAL(ctx.requestText ?? '') && /\p{Nd}|শূন্য|\bzero\b/u.test(text)) {
+    text = inBangla
+      ? 'আন্দাজে কোনো হিসাব দেব না। এভাবে জিজ্ঞেস করুন: “আজ কত খরচ করেছি?” বা “এই মাসে কত খরচ করেছি?”'
+      : 'I won’t guess at your totals. Ask me something like “How much did I spend today?” or “How much did I spend on food this month?”';
+  }
   if (READS.includes(type) && /\p{Nd}/u.test(text)) text = inBangla ? 'আপনার রেকর্ড দেখে বলছি।' : 'Let me check your records.';
   if (entries.length && !text.includes('?') && CLAIMS_DONE.test(text)) text = inBangla ? 'দেখে নিন, তারপর যোগ করুন।' : 'Here’s what I’d add. Check it, then tap Add.';
   if (['set_monthly_budget', 'set_category_budget', 'create_goal', 'delete_transaction'].includes(type) && CLAIMS_DONE.test(text)) {
@@ -449,9 +461,9 @@ const REMOVES = /\b(remove|delete|drop|cancel|without|except|only|skip|not|no|do
 const sameTitle = (a: AiEntry, b: AiEntry) => a.tx.type === b.tx.type && a.tx.title.trim().toLocaleLowerCase() === b.tx.title.trim().toLocaleLowerCase();
 
 /**
- * Decides what happens to cards still waiting when new entries arrive. A card is replaced only by
- * a correction that visibly concerns it, or by a list that repeats all of it, so an expense nobody
- * approved or dismissed can't disappear.
+ * Moves everything still waiting onto the newest card, so one tap covers it all. An entry is left
+ * behind only when a correction visibly concerns it or the new list repeats it, so an expense
+ * nobody approved or dismissed can't disappear.
  */
 export function settleWaitingCards(chat: ChatMessage[], entries: AiEntry[], corrects = false): { chat: ChatMessage[]; entries: AiEntry[] } {
   if (!entries.length) return { chat, entries };
@@ -463,12 +475,12 @@ export function settleWaitingCards(chat: ChatMessage[], entries: AiEntry[], corr
     const repeated = entries.length > old.length
       && old.every((o) => entries.some((e) => sameTitle(e, o) && e.tx.amount === o.tx.amount && e.tx.date.slice(0, 10) === o.tx.date.slice(0, 10)));
     const corrected = corrects && old.some((o) => entries.some((e) => sameTitle(e, o) || (e.tx.type === o.tx.type && e.tx.amount === o.tx.amount)));
-    if (!repeated && !corrected) return m;
+    if (!repeated && !corrected) kept.push(...old);
     // The AI sometimes returns only the entry it changed: the rest of the card still counts.
-    if (!repeated && entries.length < old.length && !REMOVES.test(said)) kept.push(...old.filter((o) => !entries.some((e) => sameTitle(e, o))));
+    else if (!repeated && entries.length < old.length && !REMOVES.test(said)) kept.push(...old.filter((o) => !entries.some((e) => sameTitle(e, o))));
     return { ...m, card: { ...m.card, status: 'replaced' } };
   });
-  return { chat: next, entries: [...entries, ...kept] };
+  return { chat: next, entries: [...kept, ...entries] };
 }
 
 export const methodFor = (a?: Account): Method => (a?.type === 'cash' ? 'cash' : a?.type === 'card' ? 'card' : 'bank');

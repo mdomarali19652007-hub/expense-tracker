@@ -2,7 +2,7 @@ import * as Notifications from 'expo-notifications';
 import { router } from 'expo-router';
 import { useSQLiteContext } from 'expo-sqlite';
 import { AppState } from 'react-native';
-import { useEffect, useMemo, useRef } from 'react';
+import { useCallback, useEffect, useMemo, useRef } from 'react';
 
 import { getUpdateToNotify, markUpdateNotified } from '@/lib/app-updates';
 import { findFinancialCheckup } from '@/lib/checkups';
@@ -46,11 +46,13 @@ export function NotificationsBridge() {
     [quietHoursEnabled, quietHoursStart, quietHoursEnd],
   );
 
-  const allowed = async () => {
-    const ok = await notificationPermission(!asked.current);
-    asked.current = true;
-    return ok;
-  };
+  // Not on the first visit: by the third entry it's clear what the reminders are for.
+  const settledIn = txs.length >= 3;
+  const allowed = useCallback(async () => {
+    const ask = settledIn && !asked.current;
+    if (ask) asked.current = true;
+    return notificationPermission(ask);
+  }, [settledIn]);
 
   // Taps, including the one that launched the app from a closed state.
   useEffect(() => {
@@ -107,7 +109,7 @@ export function NotificationsBridge() {
     queue.current = queue.current
       .then(async () => scheduleDailyReminders(dailyReminder && (await allowed()), reminderHour, loggedToday, quietHours))
       .catch((e) => console.warn('Could not schedule daily reminders', e));
-  }, [loaded, onboarded, dailyReminder, reminderHour, loggedToday, quietHours]);
+  }, [loaded, onboarded, dailyReminder, reminderHour, loggedToday, quietHours, allowed]);
 
   useEffect(() => {
     if (!notificationsSupported || !loaded || !onboarded) return;
@@ -115,7 +117,7 @@ export function NotificationsBridge() {
     queue.current = queue.current
       .then(async () => scheduleBillReminders(recurringRules, billReminders && due && (await allowed()), quietHours))
       .catch((e) => console.warn('Could not schedule bill reminders', e));
-  }, [loaded, onboarded, recurringRules, billReminders, quietHours]);
+  }, [loaded, onboarded, recurringRules, billReminders, quietHours, allowed]);
 
   useEffect(() => {
     if (!notificationsSupported || !loaded || !onboarded || !budgetAlerts) return;
@@ -160,7 +162,7 @@ export function NotificationsBridge() {
       })
       .catch((e) => console.warn('Could not send budget alert', e));
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [loaded, onboarded, budgetAlerts, txs, budgets, monthlyBudget, rollover]);
+  }, [loaded, onboarded, budgetAlerts, txs, budgets, monthlyBudget, rollover, allowed]);
 
   useEffect(() => {
     if (!notificationsSupported || !loaded || !onboarded || !smartCheckups) return;

@@ -48,7 +48,7 @@ export function EntryCardView({
       <View style={styles.closed}>
         <Ionicons name={status === 'dismissed' ? 'close-circle-outline' : 'arrow-down-circle-outline'} size={16} color={colors.inkSoft} />
         <T variant="caption" color={colors.inkSoft}>
-          {status === 'dismissed' ? 'Not added' : 'Changed below'}
+          {status === 'dismissed' ? 'Not added' : 'Moved below'}
         </T>
       </View>
     );
@@ -125,8 +125,8 @@ export function EntryCardView({
         </T>
       )}
       <View style={styles.buttons}>
-        <PressScale onPress={onDismiss} accessibilityRole="button" containerStyle={styles.fill} style={[styles.button, { backgroundColor: colors.surfaceAlt }]}>
-          <T variant="bodyStrong">Don’t add</T>
+        <PressScale onPress={onDismiss} accessibilityRole="button" style={[styles.button, { backgroundColor: colors.surfaceAlt }]}>
+          <T variant="bodyStrong" numberOfLines={1}>Don’t add</T>
         </PressScale>
         <PressScale
           onPress={onApprove}

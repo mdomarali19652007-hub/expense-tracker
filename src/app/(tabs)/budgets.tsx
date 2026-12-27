@@ -82,13 +82,15 @@ export default function Budgets() {
         <View style={styles.row}>
           <View>
             <T variant="caption" color={colors.inkSoft}>
-              Left to spend
+              {total ? 'Left to spend' : 'Spent this month'}
             </T>
-            <Money value={Math.max(total - spent, 0)} size={36} />
+            <Money value={total ? Math.max(total - spent, 0) : spent} size={36} />
           </View>
-          <View style={[styles.pill, { backgroundColor: colors.surfaceAlt }]}>
-            <T variant="label">{monthTx.length ? `${onPace}/${budgeted.length} on pace` : 'Fresh month'}</T>
-          </View>
+          {budgeted.length ? (
+            <View style={[styles.pill, { backgroundColor: colors.surfaceAlt }]}>
+              <T variant="label">{monthTx.length ? `${onPace}/${budgeted.length} on pace` : 'Fresh month'}</T>
+            </View>
+          ) : null}
         </View>
         <BarcodeProgress progress={total ? spent / total : 0} height={26} delay={150} />
         <View style={styles.row}>
@@ -187,7 +189,7 @@ export default function Budgets() {
                   </View>
                 </View>
               </View>
-              <BarcodeProgress progress={limit ? s / limit : s > 0 ? 2 : 0} delay={150 + Math.min(i, 5) * 60} />
+              <BarcodeProgress progress={limit ? s / limit : 0} delay={150 + Math.min(i, 5) * 60} />
               <View style={styles.row}>
                 <T variant="caption" color={colors.inkSoft}>
                   Spent {money(s)}

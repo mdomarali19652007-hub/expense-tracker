@@ -59,7 +59,7 @@
     "ios": "expo run:ios",
     "web": "expo start --web",
     "lint": "expo lint",
-    "test:ai": "npx tsc -p tsconfig.ai-tests.json && node --test tests/ai-regression.test.cjs tests/ai-messages.test.cjs"
+    "test:ai": "npx tsc -p tsconfig.ai-tests.json && node --test tests/ai-regression.test.cjs tests/ai-messages.test.cjs tests/ai-answer.test.cjs"
   },
   "private": true
 }
