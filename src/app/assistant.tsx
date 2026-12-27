@@ -22,7 +22,8 @@ import { categoryOf, expenseCategories, incomeCategories } from '@/lib/categorie
 import { claimOnce } from '@/lib/claim-once';
 import { consumeAiUndo, loadPendingAiUndos, saveAiEntryUndo, saveAiUndo } from '@/lib/ai-undo-journal';
 import { aiUndoIsStillValid } from '@/lib/ai-undo-policy';
-import { configuredIdentityAnswer, routeFinancialIntent } from '@/lib/ai-intent';
+import { resolveLocalAiRequest } from '@/lib/ai-intent';
+import { queuedTaskNeedsChatMessage, shouldQueueAiFailure } from '@/lib/ai-offline-policy';
 import { categorizeFromRules, parseAutomationRules } from '@/lib/automation-rules';
 import { chatNow, setChat, useChat } from '@/lib/chat';
 import { currencyCode, currencyDecimals, money } from '@/lib/format';
@@ -429,29 +430,25 @@ export default function Assistant() {
     setError(null);
     let requestProvider: 'Groq' | 'Local' = 'Groq';
     try {
-      let memories: string[] = [];
-      if (settings.aiMemoryEnabled && Platform.OS !== 'web') {
+      const requestText = [...chatNow()].reverse().find((message) => message.from === 'user')?.text ?? '';
+      let ctx = { ...context(), requestText, memories: [] as string[] };
+      const localResolution = resolveLocalAiRequest(chatNow(), ctx);
+      requestProvider = localResolution ? 'Local' : 'Groq';
+      if (!localResolution && settings.aiMemoryEnabled && Platform.OS !== 'web') {
         try {
-          memories = (await listAiMemories(db)).slice(0, 12).map((item) => item.text);
+          ctx = { ...ctx, memories: (await listAiMemories(db)).slice(0, 12).map((item) => item.text) };
         } catch (memoryError) {
           console.warn('Could not load encrypted AI memory', memoryError);
         }
       }
-      const requestText = [...chatNow()].reverse().find((message) => message.from === 'user')?.text ?? '';
-      const ctx = { ...context(), requestText, memories };
-      const identityAnswer = configuredIdentityAnswer(requestText);
-      const routedAction = identityAnswer ? null : routeFinancialIntent(chatNow(), ctx);
-      requestProvider = identityAnswer || routedAction ? 'Local' : 'Groq';
       logActivity({ category: 'request', operation: 'assistant_request', status: 'started', provider: requestProvider });
-      const reply = identityAnswer
+      const reply = localResolution
         ? {
-          text: identityAnswer,
+          text: localResolution.text,
           entries: [],
           memories: [],
-          action: { type: 'none' as const, screen: null, period: 'month' as const, query: '', account: null, category: null, amount: null, name: '', date: null, deadline: null, startDate: null, endDate: null },
+          action: localResolution.action,
         }
-        : routedAction
-          ? { text: '', entries: [], memories: [], action: routedAction }
         : await ask(chatNow(), ctx, key, abort.signal, setProgress);
       if (abort.signal.aborted) return;
       logActivity({ category: 'request', operation: 'assistant_request', status: 'completed', provider: requestProvider });
@@ -477,7 +474,7 @@ export default function Assistant() {
 
       let replyText = reply.text;
       let pending: PendingAiAction | undefined;
-      let localOnly = !!identityAnswer;
+      let localOnly = !!localResolution;
       const olderHistoryRequired = requiresOlderHistory(reply.action, ctx.now);
       const isReadAction = ['monthly_summary', 'top_expenses', 'account_balance', 'budget_status', 'goal_status', 'find_transactions', 'recurring_insights', 'financial_forecast', 'daily_breakdown', 'category_breakdown', 'category_summary'].includes(reply.action.type);
       if (isReadAction) {
@@ -519,17 +516,24 @@ export default function Assistant() {
       if (abort.signal.aborted) return;
       logActivity({ category: 'request', operation: 'assistant_request', status: 'failed', provider: requestProvider });
       const aiError = e instanceof AiError ? e : null;
+      const failureMessage = aiError?.message ?? 'Something went wrong. Try again.';
       const lastUser = [...chatNow()].reverse().find((message) => message.from === 'user');
       const wasQueuedRetry = retryingTaskId.current !== null;
       retryingTaskId.current = null;
-      if (aiError?.retryable && Platform.OS !== 'web' && !wasQueuedRetry && lastUser && !lastUser.photo && lastUser.text.trim()) {
+      if (lastUser && shouldQueueAiFailure({
+        retryable: !!aiError?.retryable,
+        native: Platform.OS !== 'web',
+        retryingQueuedTask: wasQueuedRetry,
+        text: lastUser.text,
+        hasPhoto: !!lastUser.photo,
+      })) {
         try {
           await enqueueAiTask(db, lastUser.text);
           await refreshQueuedTasks();
-          setError({ message: aiError.message + ' Your text request is saved in the encrypted on-device queue. Retry it here when the service is available.', badKey: false });
+          setError({ message: failureMessage + ' Your text request is saved in the encrypted on-device queue. Retry it here when the service is available.', badKey: false });
         } catch (queueError) {
           console.warn('Could not save AI request to the local queue', queueError);
-          setError({ message: aiError.message + ' Tally could not save this request locally, so please keep it and retry manually.', badKey: false });
+          setError({ message: failureMessage + ' Tally could not save this request locally, so please keep it and retry manually.', badKey: false });
         }
       } else {
         const photoNote = aiError?.retryable && lastUser?.photo
@@ -549,7 +553,7 @@ export default function Assistant() {
   const retryQueued = (task: QueuedAiTask) => {
     if (!key || busy) return;
     const last = chatNow().at(-1);
-    if (!(last?.from === 'user' && last.text === task.text)) {
+    if (queuedTaskNeedsChatMessage(last, task.text)) {
       setChat([...chatNow(), { id: task.id, from: 'user', text: task.text }]);
     }
     retryingTaskId.current = task.id;

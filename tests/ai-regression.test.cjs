@@ -4,7 +4,7 @@ const { DatabaseSync } = require('node:sqlite');
 const { spawnSync } = require('node:child_process');
 
 const { AiError, toApiMessages, toReply, readyToSave, systemPrompt } = require('../.test-build/ai-entry.js');
-const { configuredIdentityAnswer, routeFinancialIntent } = require('../.test-build/ai-intent.js');
+const { configuredIdentityAnswer, resolveLocalAiRequest, routeFinancialIntent } = require('../.test-build/ai-intent.js');
 const {
   dailyTotals,
   findActionMatches,
@@ -16,6 +16,7 @@ const {
   sanitizeAiActivityInput,
 } = require('../.test-build/ai-activity-policy.js');
 const { claimOnce } = require('../.test-build/claim-once.js');
+const { queuedTaskNeedsChatMessage, shouldQueueAiFailure } = require('../.test-build/ai-offline-policy.js');
 const {
   DEFAULT_AI_PERSONALIZATION,
   normalizeAiPersonalization,
@@ -115,6 +116,120 @@ test('general and ambiguous conversational questions do not trigger financial ro
   for (const question of questions) {
     assert.equal(routeFinancialIntent([{ id: 'q', from: 'user', text: question }], context()), null);
   }
+});
+
+test('specific-date questions resolve locally for supported formats in UTC and UTC+6', () => {
+  const intentPath = require.resolve('../.test-build/ai-intent.js');
+  const actionsPath = require.resolve('../.test-build/ai-actions.js');
+  const script = `
+    const { resolveLocalAiRequest } = require(${JSON.stringify(intentPath)});
+    const { runAiReadAction } = require(${JSON.stringify(actionsPath)});
+    const now = new Date(2026, 11, 27, 12);
+    const context = {
+      now,
+      transactions: [
+        { id: 'requested-date', title: 'Requested date', amount: 125, category: 'food', type: 'expense', date: new Date(2026, 11, 25, 12).toISOString() },
+        { id: 'today', title: 'Today', amount: 900, category: 'food', type: 'expense', date: new Date(2026, 11, 27, 12).toISOString() },
+      ],
+      categories: [], accounts: [], budgets: {}, monthlyBudget: 0,
+      rollover: null, goals: [], recurringRules: [], currency: 'BDT', decimals: 2,
+      defaultAccount: { expense: null, income: null },
+    };
+    const queries = [
+      'How much I spent on 25 Dec?',
+      'How much did I spend on December 25?',
+      'How much did I spend on 25 December 2026?',
+      'How much did I spend on 25/12?',
+    ];
+    const resolved = queries.map((text) => resolveLocalAiRequest([{ id: text, from: 'user', text }], context));
+    const ambiguous = resolveLocalAiRequest([{ id: 'ambiguous', from: 'user', text: 'How much did I spend on 5/6?' }], context);
+    const ambiguousWithYear = resolveLocalAiRequest([{ id: 'ambiguous-year', from: 'user', text: 'How much did I spend on 5/6/2026?' }], context);
+    const invalid = resolveLocalAiRequest([{ id: 'invalid', from: 'user', text: 'How much did I spend on 31/02?' }], context);
+    process.stdout.write(JSON.stringify({
+      offset: now.getTimezoneOffset(),
+      actions: resolved.map((reply) => reply && ({
+        type: reply.action.type,
+        date: reply.action.date,
+        startDate: reply.action.startDate,
+        endDate: reply.action.endDate,
+      })),
+      summaries: resolved.map((reply) => runAiReadAction(reply.action, context)),
+      ambiguous: ambiguous?.text,
+      ambiguousWithYear: ambiguousWithYear?.text,
+      invalid: invalid?.text,
+    }));
+  `;
+  for (const [timezone, offset] of [['Etc/UTC', 0], ['Asia/Dhaka', -360]]) {
+    const child = spawnSync(process.execPath, ['-e', script], {
+      encoding: 'utf8',
+      env: { ...process.env, TZ: timezone },
+    });
+    assert.equal(child.status, 0, `${timezone} subprocess failed: ${child.stderr}`);
+    const result = JSON.parse(child.stdout);
+    assert.equal(result.offset, offset, `${timezone} was not applied in the subprocess`);
+    assert.deepEqual(result.actions, Array.from({ length: 4 }, () => ({
+      type: 'monthly_summary',
+      date: '2026-12-25',
+      startDate: '2026-12-25',
+      endDate: '2026-12-25',
+    })));
+    assert.ok(result.summaries.every((summary) => /spent ৳125(?:\.00)?/.test(summary)));
+    assert.ok(result.summaries.every((summary) => !summary.includes('৳900')));
+    assert.match(result.ambiguous, /could mean two different days/i);
+    assert.match(result.ambiguousWithYear, /could mean two different days/i);
+    assert.match(result.invalid, /valid calendar date/i);
+  }
+});
+
+test('unreadable requested dates clarify locally instead of substituting the current date', () => {
+  const reply = resolveLocalAiRequest([{
+    id: 'unreadable',
+    from: 'user',
+    text: 'How much did I spend on 25 Frob?',
+  }], context());
+  assert.match(reply?.text ?? '', /couldn’t safely determine that date/i);
+  assert.equal(reply?.action.type, 'none');
+  assert.equal(routeFinancialIntent([{
+    id: 'unreadable',
+    from: 'user',
+    text: 'How much did I spend on 25 Frob?',
+  }], context()), null);
+});
+
+test('valid named date ranges still route locally after adding single-date clarification', () => {
+  const reply = resolveLocalAiRequest([{
+    id: 'range',
+    from: 'user',
+    text: 'Show expenses each day from December 1 to December 5.',
+  }], context());
+  assert.equal(reply?.action.type, 'daily_breakdown');
+  assert.equal(reply?.action.startDate, '2026-12-01');
+  assert.equal(reply?.action.endDate, '2026-12-05');
+});
+
+test('last-seven-days breakdown resolves entirely locally and includes a visible summary', () => {
+  const text = 'Show me expenses for each of the last 7 days.';
+  const local = resolveLocalAiRequest([{ id: 'offline', from: 'user', text }], context());
+  assert.equal(local.action.type, 'daily_breakdown');
+  assert.equal(local.action.period, 'week');
+  assert.equal(local.action.startDate, null);
+  assert.match(runAiReadAction(local.action, context()), /Daily income, expenses and net/);
+  assert.match(runAiReadAction(local.action, context()), /zero-transaction days included/);
+  assert.equal(local.text, '');
+});
+
+test('offline AI failures queue eligible text once and retry can reuse its existing chat message', () => {
+  const eligible = {
+    retryable: true, native: true, retryingQueuedTask: false, text: 'What is a mutual fund?', hasPhoto: false,
+  };
+  assert.equal(resolveLocalAiRequest([{ id: 'general', from: 'user', text: eligible.text }], context()), null);
+  assert.equal(shouldQueueAiFailure(eligible), true);
+  assert.equal(shouldQueueAiFailure({ ...eligible, retryingQueuedTask: true }), false);
+  assert.equal(shouldQueueAiFailure({ ...eligible, retryable: false }), false);
+  assert.equal(shouldQueueAiFailure({ ...eligible, hasPhoto: true }), false);
+  assert.equal(shouldQueueAiFailure({ ...eligible, native: false }), false);
+  assert.equal(queuedTaskNeedsChatMessage({ id: 'queued', from: 'user', text: eligible.text }, eligible.text), false);
+  assert.equal(queuedTaskNeedsChatMessage({ id: 'other', from: 'user', text: 'different question' }, eligible.text), true);
 });
 
 test('custom prompt preferences cannot override security, privacy, or confirmation rules', () => {
@@ -985,6 +1100,12 @@ test('one-shot approval guard rejects a duplicate key but accepts another operat
   assert.equal(claimOnce(claimed, 'approval-1'), false);
   assert.equal(claimOnce(claimed, 'approval-2'), true);
   assert.deepEqual([...claimed], ['approval-1', 'approval-2']);
+});
+
+test('a retried offline request cannot approve the same transaction operation twice', () => {
+  const claimed = new Set();
+  assert.equal(claimOnce(claimed, 'queued-response-1'), true);
+  assert.equal(claimOnce(claimed, 'queued-response-1'), false);
 });
 
 test('retryable AI errors are distinguishable from invalid-key errors', () => {

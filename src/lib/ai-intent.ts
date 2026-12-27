@@ -33,18 +33,93 @@ function dayString(date: Date) {
   return `${year}-${month}-${day}`;
 }
 
-function exactDay(text: string, now: Date): string | null {
-  if (/\byesterday\b/i.test(text)) return dayString(addDays(startOfDay(now), -1));
-  if (/\btoday\b/i.test(text)) return dayString(startOfDay(now));
+type DateRequest =
+  | { status: 'none' }
+  | { status: 'valid'; date: string }
+  | { status: 'invalid' | 'ambiguous' };
+
+const MONTH_PATTERN = 'January|February|March|April|May|June|July|August|September|October|November|December|Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec';
+const MONTH_ALIASES: Record<string, number> = {
+  january: 0, jan: 0, february: 1, feb: 1, march: 2, mar: 2, april: 3, apr: 3,
+  may: 4, june: 5, jun: 5, july: 6, jul: 6, august: 7, aug: 7, september: 8,
+  sep: 8, sept: 8, october: 9, oct: 9, november: 10, nov: 10, december: 11, dec: 11,
+};
+
+function validDateString(year: number, month: number, day: number): string | null {
+  const date = new Date(year, month, day);
+  if (date.getFullYear() !== year || date.getMonth() !== month || date.getDate() !== day) return null;
+  return dayString(date);
+}
+
+function calendarDateRequest(text: string, now: Date): DateRequest {
+  const iso = text.match(/\b(\d{4})-(\d{2})-(\d{2})\b/);
+  if (iso) {
+    const date = validDateString(Number(iso[1]), Number(iso[2]) - 1, Number(iso[3]));
+    return date ? { status: 'valid', date } : { status: 'invalid' };
+  }
+  const containsNamedRange = new RegExp(
+    `\\b(?:${MONTH_PATTERN})\\s+\\d{1,2}(?:,?\\s+\\d{4})?\\s+(?:to|through|until)\\s+(?:${MONTH_PATTERN})\\s+\\d{1,2}`,
+    'i',
+  ).test(text);
+  if (containsNamedRange) return { status: 'ambiguous' };
+
+  const namedDate = text.match(new RegExp(
+    `\\b(?:(\\d{1,2})\\s+(${MONTH_PATTERN})|(${MONTH_PATTERN})\\s+(\\d{1,2}))(?:,?\\s+(\\d{4}))?\\b`,
+    'i',
+  ));
+  if (namedDate) {
+    const day = Number(namedDate[1] ?? namedDate[4]);
+    const monthName = (namedDate[2] ?? namedDate[3]).toLocaleLowerCase();
+    const month = MONTH_ALIASES[monthName];
+    const year = Number(namedDate[5] ?? now.getFullYear());
+    const date = validDateString(year, month, day);
+    return date ? { status: 'valid', date } : { status: 'invalid' };
+  }
+
+  const numeric = text.match(/\b(\d{1,2})[/-](\d{1,2})(?:[/-](\d{4}))?\b/);
+  if (!numeric) return { status: 'none' };
+  const first = Number(numeric[1]);
+  const second = Number(numeric[2]);
+  const year = Number(numeric[3] ?? now.getFullYear());
+  if (first < 1 || first > 31 || second < 1 || second > 31) return { status: 'invalid' };
+  if (first <= 12 && second <= 12 && first !== second) return { status: 'ambiguous' };
+
+  // Slash dates follow the app's Bangladesh day/month convention when the order is clear.
+  const day = first > 12 ? first : second > 12 ? second : first;
+  const month = first > 12 ? second : second > 12 ? first : second;
+  const date = validDateString(year, month - 1, day);
+  return date ? { status: 'valid', date } : { status: 'invalid' };
+}
+
+function requestedDate(text: string, now: Date): DateRequest {
+  if (/\byesterday\b/i.test(text)) return { status: 'valid', date: dayString(addDays(startOfDay(now), -1)) };
+  if (/\btoday\b/i.test(text)) return { status: 'valid', date: dayString(startOfDay(now)) };
   const weekdayMatch = text.match(/\b(sunday|monday|tuesday|wednesday|thursday|friday|saturday)(?:['’]s)?\b/i);
   if (weekdayMatch) {
     const target = DAY_NAMES.indexOf(weekdayMatch[1].toLowerCase());
     const date = startOfDay(now);
     date.setDate(date.getDate() - ((date.getDay() - target + 7) % 7));
-    return dayString(date);
+    return { status: 'valid', date: dayString(date) };
   }
-  const isoDate = text.match(/\b\d{4}-\d{2}-\d{2}\b/);
-  return isoDate?.[0] ?? null;
+  return calendarDateRequest(text, now);
+}
+
+function exactDay(text: string, now: Date): string | null {
+  const request = requestedDate(text, now);
+  return request.status === 'valid' ? request.date : null;
+}
+
+function dateClarification(text: string, now: Date) {
+  const hasFinancialIntent = /\b(spen[dt]|expense|transaction|income|paid|purchase|cost|how much|total)\b/i.test(text);
+  if (!hasFinancialIntent) return null;
+  if (explicitRange(text) || naturalRange(text, now)) return null;
+  const request = requestedDate(text, now);
+  if (request.status === 'invalid') return 'I couldn’t read that as a valid calendar date. Please give me a date such as “25 Dec 2026.”';
+  if (request.status === 'ambiguous') return 'That date could mean two different days. Please clarify it with a month name, such as “5 June” or “6 May.”';
+  if (request.status === 'none' && /\b(?:on|for|dated)\s+\d{1,2}(?:st|nd|rd|th)?\b/i.test(text)) {
+    return 'I couldn’t safely determine that date. Please provide it with a month name, such as “25 Dec 2026.”';
+  }
+  return null;
 }
 
 function selectedCategory(text: string, ctx: AiContext) {
@@ -185,6 +260,7 @@ export function routeFinancialIntent(chat: ChatMessage[], ctx: AiContext): AiAct
   const text = chat[latestIndex].from === 'user' ? chat[latestIndex].text.trim() : '';
   if (!text) return null;
   if (isGeneralOrAmbiguousMessage(text)) return null;
+  if (dateClarification(text, ctx.now)) return null;
 
   // Only the immediately preceding AI result may establish follow-up scope.
   const previous = latestIndex > 0 && chat[latestIndex - 1]?.from === 'ai'
@@ -202,7 +278,7 @@ export function routeFinancialIntent(chat: ChatMessage[], ctx: AiContext): AiAct
 
   const customRange = explicitRange(text) || naturalRange(text, ctx.now);
   if (customRange) {
-    const explicitlyDaily = /\b(each\s+day|per\s+day|daily|day[\s-]by[\s-]day|break\s*down|breakdown)\b/i.test(text);
+    const explicitlyDaily = /\b(each\s+day|each\s+of\s+the\s+(?:last|past)\s+7\s+days|per\s+day|daily|day[\s-]by[\s-]day|break\s*down|breakdown)\b/i.test(text);
     const asksTransactions = !explicitlyDaily
       && (/\b(actual\s+)?transactions?\b/i.test(text)
       || /\b(show|list|find|which)\b.{0,40}\b(expenses?|purchases?|charges?|merchants?)\b/i.test(text));
@@ -226,7 +302,7 @@ export function routeFinancialIntent(chat: ChatMessage[], ctx: AiContext): AiAct
     }
   }
 
-  const explicitlyDaily = /\b(each\s+day|per\s+day|daily|day[\s-]by[\s-]day|break\s*down|breakdown)\b/i.test(text);
+  const explicitlyDaily = /\b(each\s+day|each\s+of\s+the\s+(?:last|past)\s+7\s+days|per\s+day|daily|day[\s-]by[\s-]day|break\s*down|breakdown)\b/i.test(text);
   const explicitTransactions =
     !explicitlyDaily
     && (/\b(actual\s+)?transactions?\b/i.test(text)
@@ -259,7 +335,7 @@ export function routeFinancialIntent(chat: ChatMessage[], ctx: AiContext): AiAct
   }
 
   const dailyFollowup = previousAction && /\b(break|split|show|give)\b.{0,35}\b(by\s+)?(day|daily|each\s+day)\b/i.test(text);
-  const dailyIntent = /\b(each\s+day|per\s+day|daily|day[\s-]by[\s-]day|which\s+day|what\s+day)\b/i.test(text)
+  const dailyIntent = /\b(each\s+day|each\s+of\s+the\s+(?:last|past)\s+7\s+days|per\s+day|daily|day[\s-]by[\s-]day|which\s+day|what\s+day)\b/i.test(text)
     || (/\b(most|highest|biggest)\b/i.test(text) && /\bday\b/i.test(text));
   if ((dailyIntent || dailyFollowup) && !scope.startDate && !periodFrom(text) && !previousAction) {
     scope = { ...scope, period: 'week' };
@@ -300,6 +376,18 @@ export function configuredIdentityAnswer(text: string) {
     return null;
   }
   return `I'm Tally's assistant. This app uses ${AI_PROVIDER_LABEL} with text model ${TEXT_MODEL} and photo model ${PHOTO_MODEL}; I'm not GPT-4o.`;
+}
+
+/** Resolves app-local questions before any provider request, including safe date clarification. */
+export function resolveLocalAiRequest(chat: ChatMessage[], ctx: AiContext): { text: string; action: AiAction } | null {
+  const latest = [...chat].reverse().find((message) => message.from === 'user');
+  if (!latest || latest.from !== 'user') return null;
+  const identity = configuredIdentityAnswer(latest.text);
+  if (identity) return { text: identity, action: blankAction('none', { period: 'month' }) };
+  const clarification = dateClarification(latest.text, ctx.now);
+  if (clarification) return { text: clarification, action: blankAction('none', { period: 'month' }) };
+  const action = routeFinancialIntent(chat, ctx);
+  return action ? { text: '', action } : null;
 }
 
 export function periodDates(action: AiAction, now: Date) {
