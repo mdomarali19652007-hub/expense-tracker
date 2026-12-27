@@ -73,12 +73,18 @@ export default function Home() {
               </T>
               <BigAmount value={spent} />
             </View>
-            <MiniRing progress={used} size={56} track={colors.line} ink={colors.ink} />
+            {totalBudget ? <MiniRing progress={used} size={56} track={colors.line} ink={colors.ink} /> : null}
           </View>
 
-          <T variant="caption" color={colors.inkSoft}>
-            {money(left, { cents: false })} left · {daysLeft} {daysLeft === 1 ? 'day' : 'days'} to go
-          </T>
+          {totalBudget ? (
+            <T variant="caption" color={colors.inkSoft}>
+              {money(left, { cents: false })} left · {daysLeft} {daysLeft === 1 ? 'day' : 'days'} to go
+            </T>
+          ) : (
+            <PressScale onPress={() => router.navigate('/budgets')} accessibilityRole="button" style={{ alignSelf: 'flex-start', paddingVertical: 6 }}>
+              <T variant="caption">Set a monthly budget</T>
+            </PressScale>
+          )}
 
           <View style={{ marginTop: 14 }}>
             <BudgetWarning link />

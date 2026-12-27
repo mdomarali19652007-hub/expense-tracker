@@ -32,6 +32,8 @@ import { useSettings } from '@/state/settings';
 import { useStore } from '@/state/store';
 import { F, useAppTheme } from '@/theme/theme';
 const EXAMPLES = ['Lunch 250 and a bus for 40', 'Got my salary, 45k', 'Netflix 1,100 every month'];
+/** Answered on the phone, so they work with no key and no internet. */
+const LOCAL_EXAMPLES = ['How much did I spend today?', 'Show my spending by category', 'What are my biggest expenses this month?'];
 
 const newId = () => `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
 const ACTION_ROUTES: Record<NonNullable<AiAction['screen']>, string> = {
@@ -65,6 +67,8 @@ export default function Assistant() {
   const [progress, setProgress] = useState<AiProgressStage | null>(null);
   const [queuedTasks, setQueuedTasks] = useState<QueuedAiTask[]>([]);
   const [error, setError] = useState<{ message: string; badKey: boolean } | null>(null);
+  /** The last message needs the AI, and no key was set up when it was sent. */
+  const [needsKey, setNeedsKey] = useState(false);
   const [photoError, setPhotoError] = useState('');
   const [authActionId, setAuthActionId] = useState<string | null>(null);
   const [authError, setAuthError] = useState('');
@@ -421,18 +425,23 @@ export default function Assistant() {
 
   /** Asks the AI to answer the last message. */
   const answer = async () => {
-    if (!key || request.current) return;
+    if (key === undefined || request.current) return;
     const abort = new AbortController();
     request.current = abort;
     follow.current = true;
     setBusy(true);
     setProgress('preparing');
     setError(null);
+    setNeedsKey(false);
     let requestProvider: 'Groq' | 'Local' = 'Groq';
     try {
       const requestText = [...chatNow()].reverse().find((message) => message.from === 'user')?.text ?? '';
       let ctx = { ...context(), requestText, memories: [] as string[] };
       const localResolution = resolveLocalAiRequest(chatNow(), ctx);
+      if (!localResolution && !key) {
+        setNeedsKey(true);
+        return;
+      }
       requestProvider = localResolution ? 'Local' : 'Groq';
       if (!localResolution && settings.aiMemoryEnabled && Platform.OS !== 'web') {
         try {
@@ -449,7 +458,7 @@ export default function Assistant() {
           memories: [],
           action: localResolution.action,
         }
-        : await ask(chatNow(), ctx, key, abort.signal, setProgress);
+        : await ask(chatNow(), ctx, key!, abort.signal, setProgress);
       if (abort.signal.aborted) return;
       logActivity({ category: 'request', operation: 'assistant_request', status: 'completed', provider: requestProvider });
       if (reply.entries.length) logActivity({ category: 'transaction', operation: 'transaction_entries', status: 'proposed', provider: requestProvider });
@@ -569,7 +578,7 @@ export default function Assistant() {
 
   const send = () => {
     const said = text.trim();
-    if ((!said && !photo) || busy || preparing || !key) return;
+    if ((!said && !photo) || busy || preparing || key === undefined) return;
     setChat([...chatNow(), { id: newId(), from: 'user', text: said, photo: photo ?? undefined }]);
     setText('');
     setPhoto(null);
@@ -590,6 +599,7 @@ export default function Assistant() {
     stop();
     setChat([]);
     setError(null);
+    setNeedsKey(false);
   };
 
   const attach = async (from: 'camera' | 'library') => {
@@ -696,20 +706,7 @@ export default function Assistant() {
         </View>
       </View>
 
-      {key === undefined ? null : !key ? (
-        <View style={[styles.fill, styles.setup]}>
-          <Ionicons name="sparkles" size={34} color={colors.ink} />
-          <T variant="title" style={{ textAlign: 'center' }}>
-            Just tell me about it
-          </T>
-          <T variant="body" color={colors.inkSoft} style={{ textAlign: 'center' }}>
-            Write “lunch 250, bus 40 yesterday” or send a photo of a receipt. AI fills in the details, and you approve them. It’s free, and takes a minute to set up.
-          </T>
-          <View style={{ alignSelf: 'stretch', marginTop: 8 }}>
-            <PrimaryButton label="Set it up" icon="arrow-forward" onPress={() => router.push('/ai-setup')} />
-          </View>
-        </View>
-      ) : (
+      {key === undefined ? null : (
         // Android needs this too: edge-to-edge windows no longer shrink for the keyboard.
         <KeyboardAvoidingView behavior="padding" style={styles.fill}>
           <ScrollView
@@ -754,15 +751,18 @@ export default function Assistant() {
               <View style={styles.hello}>
                 <Avatar size={52} />
                 <T variant="title" style={{ textAlign: 'center' }}>
-                  What did your wallet do?
+                  {key ? 'What did your wallet do?' : 'Ask me about your money'}
                 </T>
                 <T variant="body" color={colors.inkSoft} style={{ textAlign: 'center' }}>
-                  Tell me what you spent, earned or moved, or send a photo of a receipt. Nothing is saved until you approve it.
+                  {key
+                    ? 'Tell me what you spent, earned or moved, or send a photo of a receipt. Nothing is saved until you approve it.'
+                    : 'I can answer these right now, even offline. Turn on the free AI to add things by typing or with a receipt photo.'}
                 </T>
                 <View style={styles.examples}>
-                  {EXAMPLES.map((x) => (
+                  {(key ? EXAMPLES : LOCAL_EXAMPLES).map((x) => (
                     <Chip key={x} label={x} on={false} onPress={() => setText(x)} />
                   ))}
+                  {key ? null : <Chip label="Turn on AI" on onPress={() => router.push('/ai-setup')} />}
                 </View>
               </View>
             )}
@@ -830,7 +830,24 @@ export default function Assistant() {
                 </View>
               </View>
             ) : null}
-            {unanswered ? (
+            {unanswered && needsKey ? (
+              <View style={styles.theirs} accessibilityLiveRegion="polite">
+                <Avatar size={28} />
+                <View style={styles.answer}>
+                  <T variant="body" style={styles.answerText}>
+                    {key ? 'The AI is on. Ready when you are.' : 'I need the free AI for that one. It takes about a minute to set up, or you can add it by hand.'}
+                  </T>
+                  <View style={styles.row}>
+                    {key ? <Chip label="Answer it now" on onPress={answer} /> : (
+                      <>
+                        <Chip label="Turn on AI" on onPress={() => router.push('/ai-setup')} />
+                        <Chip label="Add by hand" on={false} onPress={() => router.push('/add')} />
+                      </>
+                    )}
+                  </View>
+                </View>
+              </View>
+            ) : unanswered ? (
               <View style={styles.theirs} accessibilityLiveRegion="assertive">
                 <Avatar size={28} />
                 <View style={styles.answer}>
@@ -901,7 +918,7 @@ export default function Assistant() {
                   rows={Platform.OS === 'web' ? 1 : undefined}
                   maxLength={MAX_TEXT}
                   accessibilityLabel="Message"
-                  placeholder={photo ? 'Add a message, or just send' : 'Lunch 250…'}
+                  placeholder={photo ? 'Add a message, or just send' : key ? 'Lunch 250…' : 'How much did I spend today?'}
                   placeholderTextColor={colors.inkFaint}
                   onFocus={() => {
                     typing.current = true;

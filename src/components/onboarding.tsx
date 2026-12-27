@@ -1,16 +1,18 @@
 import Ionicons from '@expo/vector-icons/Ionicons';
 import { router } from 'expo-router';
 import { createContext, useContext, useState, type ReactNode } from 'react';
-import { KeyboardAvoidingView, Platform, ScrollView, StyleSheet, View } from 'react-native';
+import { Image, KeyboardAvoidingView, Platform, ScrollView, StyleSheet, View } from 'react-native';
+import Animated, { FadeInDown } from 'react-native-reanimated';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import type { ExpenseCategoryId, IconName } from '@/lib/categories';
+import type { Tx } from '@/lib/stats';
 import { SEED_BUDGETS } from '@/state/seed';
 import { useAppTheme } from '@/theme/theme';
 import { Backdrop } from './motion';
 import { IconButton, PressScale, T } from './ui';
 
-export const ONBOARDING_STEPS = 5;
+export const ONBOARDING_STEPS = 4;
 
 /** The suggested monthly total: the default category budgets added up. */
 export const DEFAULT_BUDGET_TOTAL = Object.values(SEED_BUDGETS).reduce((a, b) => a + b, 0);
@@ -33,14 +35,15 @@ export function splitBudget(total: number): Record<ExpenseCategoryId, number> {
   return out;
 }
 
-// The budget total is the one choice held until the end, because it is saved together with the
-// data choice. Name and currency are saved as soon as each step is confirmed.
-type Draft = { budget: number; setBudget: (n: number) => void };
+// The first expense and the budget are held until the end and saved together, so stopping halfway
+// leaves nothing behind. Name and currency are saved as soon as each step is confirmed.
+type Draft = { budget: number; setBudget: (n: number) => void; first: Tx | null; setFirst: (tx: Tx | null) => void };
 const DraftCtx = createContext<Draft | null>(null);
 
 export function OnboardingDraft({ children }: { children: ReactNode }) {
-  const [budget, setBudget] = useState(DEFAULT_BUDGET_TOTAL);
-  return <DraftCtx.Provider value={{ budget, setBudget }}>{children}</DraftCtx.Provider>;
+  const [budget, setBudget] = useState(0);
+  const [first, setFirst] = useState<Tx | null>(null);
+  return <DraftCtx.Provider value={{ budget, setBudget, first, setFirst }}>{children}</DraftCtx.Provider>;
 }
 
 export function useDraft() {
@@ -49,16 +52,32 @@ export function useDraft() {
   return v;
 }
 
-/** Shared chrome for each onboarding step: back button, progress, heading, body, bottom button. */
+/** Tally talking the new person through setup. The lines are written ahead: no key, no internet, no waiting. */
+function Guide({ says, note }: { says: string; note?: string }) {
+  const { colors } = useAppTheme();
+  return (
+    <View style={styles.guide}>
+      <Image source={require('../../assets/images/logo.png')} accessible={false} style={styles.face} />
+      <Animated.View entering={FadeInDown.duration(260)} style={[styles.bubble, { backgroundColor: colors.surface }]}>
+        <T variant="title" accessibilityRole="header">{says}</T>
+        {note ? <T variant="body" color={colors.inkSoft}>{note}</T> : null}
+      </Animated.View>
+    </View>
+  );
+}
+
+/** Shared chrome for each onboarding step: back button, progress, what Tally says, body, bottom button. */
 export function StepFrame({
   step,
-  title,
+  says,
+  note,
   children,
   footer,
   scroll = true,
 }: {
   step: number;
-  title: string;
+  says: string;
+  note?: string;
   children?: ReactNode;
   footer: ReactNode;
   scroll?: boolean;
@@ -66,9 +85,7 @@ export function StepFrame({
   const { colors } = useAppTheme();
   const body = (
     <>
-      <T variant="display" style={{ fontSize: 32, lineHeight: 38 }}>
-        {title}
-      </T>
+      <Guide says={says} note={note} />
       <View style={{ gap: 12, flex: scroll ? undefined : 1 }}>{children}</View>
     </>
   );
@@ -78,7 +95,7 @@ export function StepFrame({
       <Backdrop />
       <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
         <View style={styles.top}>
-          {step > 1 ? <IconButton icon="chevron-back" label="Back" onPress={() => router.back()} /> : <View style={{ width: 42 }} />}
+          <IconButton icon="chevron-back" label="Back" onPress={() => (router.canGoBack() ? router.back() : router.replace('/onboarding'))} />
           <View
             accessible
             accessibilityRole="progressbar"
@@ -133,51 +150,14 @@ export function NextButton({
   );
 }
 
-/** A large selectable card, used for the data choice. */
-export function OptionCard({
-  icon,
-  title,
-  detail,
-  on,
-  onPress,
-}: {
-  icon: IconName;
-  title: string;
-  detail?: string;
-  on: boolean;
-  onPress: () => void;
-}) {
-  const { colors } = useAppTheme();
-  return (
-    <PressScale
-      onPress={onPress}
-      accessibilityRole="radio"
-      accessibilityState={{ checked: on }}
-      scaleTo={0.98}
-      style={[styles.option, { backgroundColor: colors.surface, borderColor: on ? colors.ink : 'transparent' }]}>
-      <View style={[styles.optionIcon, { backgroundColor: on ? colors.ink : colors.surfaceAlt }]}>
-        <Ionicons name={icon} size={22} color={on ? colors.bg : colors.ink} />
-      </View>
-      <View style={{ flex: 1, gap: 2 }}>
-        <T variant="bodyStrong">{title}</T>
-        {detail ? (
-          <T variant="caption" color={colors.neg}>
-            {detail}
-          </T>
-        ) : null}
-      </View>
-      <Ionicons name={on ? 'radio-button-on' : 'radio-button-off'} size={22} color={on ? colors.ink : colors.inkFaint} />
-    </PressScale>
-  );
-}
-
 const styles = StyleSheet.create({
   top: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 16, paddingTop: 6, height: 54 },
   progress: { flex: 1, flexDirection: 'row', gap: 6, marginHorizontal: 18, maxWidth: 260 },
   seg: { flex: 1, height: 5, borderRadius: 3 },
   body: { paddingHorizontal: 22, paddingTop: 18, paddingBottom: 24, gap: 26, width: '100%', maxWidth: 560, alignSelf: 'center' },
+  guide: { flexDirection: 'row', alignItems: 'flex-end', gap: 10 },
+  face: { width: 46, height: 46, transform: [{ rotate: '-6deg' }] },
+  bubble: { flex: 1, gap: 6, padding: 18, borderRadius: 24, borderBottomLeftRadius: 6 },
   footer: { paddingHorizontal: 22, paddingBottom: 12, paddingTop: 8, width: '100%', maxWidth: 560, alignSelf: 'center' },
   next: { height: 56, borderRadius: 999, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8 },
-  option: { flexDirection: 'row', alignItems: 'center', gap: 14, padding: 16, borderRadius: 22, borderWidth: 2 },
-  optionIcon: { width: 46, height: 46, borderRadius: 23, alignItems: 'center', justifyContent: 'center' },
 });

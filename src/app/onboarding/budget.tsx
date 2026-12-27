@@ -1,10 +1,12 @@
-import { router } from 'expo-router';
-import { Platform, StyleSheet, TextInput, View } from 'react-native';
+import { useState } from 'react';
+import { ActivityIndicator, Platform, StyleSheet, TextInput, View } from 'react-native';
 
 import { NextButton, splitBudget, StepFrame, useDraft } from '@/components/onboarding';
 import { CategoryIcon, Chip, T } from '@/components/ui';
 import { categoryOf, type ExpenseCategoryId } from '@/lib/categories';
 import { currencySymbol, money } from '@/lib/format';
+import { useSettings } from '@/state/settings';
+import { useStore } from '@/state/store';
 import { F, useAppTheme } from '@/theme/theme';
 
 // Suggested monthly totals, in round numbers that suit the taka.
@@ -12,7 +14,11 @@ const PRESETS = [30000, 50000, 75000, 100000];
 
 export default function BudgetStep() {
   const { colors } = useAppTheme();
-  const { budget, setBudget } = useDraft();
+  const { budget, setBudget, first } = useDraft();
+  const { loaded, begin } = useStore();
+  const settings = useSettings();
+  const [busy, setBusy] = useState(false);
+  const [failed, setFailed] = useState(false);
   const split = splitBudget(budget);
 
   const onText = (t: string) => {
@@ -20,11 +26,38 @@ export default function BudgetStep() {
     setBudget(digits ? parseInt(digits, 10) : 0);
   };
 
+  const finish = async () => {
+    if (busy || !loaded) return;
+    setBusy(true);
+    setFailed(false);
+    try {
+      await begin(budget > 0 ? split : null, first);
+      // The root layout's guard swaps onboarding for the tabs once this is set.
+      settings.set('onboarded', true);
+    } catch (e) {
+      console.warn('Could not finish onboarding', e);
+      setFailed(true);
+      setBusy(false);
+    }
+  };
+
   return (
     <StepFrame
       step={4}
-      title="How much for the month?"
-      footer={<NextButton disabled={budget <= 0} onPress={() => router.push('/onboarding/start')} />}>
+      says={first ? `${money(first.amount)} for ${categoryOf(first.category).label}, got it! Want a monthly budget?` : 'Want a monthly budget?'}
+      note="I’ll warn you before you reach it. You can change it any time."
+      footer={
+        busy || !loaded ? (
+          <View style={{ height: 56, alignItems: 'center', justifyContent: 'center' }}>
+            <ActivityIndicator color={colors.ink} />
+          </View>
+        ) : (
+          <View style={{ gap: 10 }}>
+            {failed ? <T variant="caption" color={colors.neg} style={{ textAlign: 'center' }}>Something went wrong saving that. Try again.</T> : null}
+            <NextButton label={budget > 0 ? 'Open Tally' : 'Skip and open Tally'} icon="checkmark" onPress={finish} />
+          </View>
+        )
+      }>
       <View style={[styles.amount, { backgroundColor: colors.surface }]}>
         <T style={{ fontFamily: F.displayX, fontSize: 34, color: colors.inkSoft }}>{currencySymbol()}</T>
         <TextInput
@@ -48,7 +81,7 @@ export default function BudgetStep() {
         ))}
       </View>
 
-      <View style={[styles.split, { backgroundColor: colors.surface }]}>
+      {budget > 0 ? <View style={[styles.split, { backgroundColor: colors.surface }]}>
         {(Object.keys(split) as ExpenseCategoryId[]).map((id) => (
           <View key={id} style={styles.splitRow}>
             <CategoryIcon id={id} size={34} />
@@ -58,7 +91,7 @@ export default function BudgetStep() {
             <T variant="bodyStrong">{money(split[id], { cents: false })}</T>
           </View>
         ))}
-      </View>
+      </View> : null}
     </StepFrame>
   );
 }

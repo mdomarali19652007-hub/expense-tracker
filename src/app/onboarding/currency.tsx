@@ -16,13 +16,13 @@ export default function CurrencyStep() {
 
   const next = () => {
     if (code !== settings.currency) settings.set('currency', code);
-    router.push('/onboarding/budget');
+    router.push('/onboarding/expense');
   };
 
   return (
     <StepFrame
-      step={3}
-      title="What does your money look like?"
+      step={2}
+      says={settings.name ? `Nice to meet you, ${settings.name}! What money do you use?` : 'What money do you use?'}
       footer={<NextButton onPress={next} />}>
       <View style={[styles.list, { backgroundColor: colors.surface }]} accessibilityRole="radiogroup">
         {CURRENCIES.map((c, i) => {
