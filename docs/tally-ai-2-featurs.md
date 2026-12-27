@@ -561,3 +561,52 @@ The following are decisions or assumptions that must be validated before impleme
 ---
 
 **Final status:** All 55 questionnaire decisions are recorded. This register is the baseline for the Tally AI 2.0 technical specification and implementation plan. Any future changes should be documented as explicit revisions rather than silently changing these decisions.
+
+---
+
+# 13. Revisions (2026-12-27)
+
+**Status:** Approved on 2026-12-27. The 55 decisions above are kept as the original record.
+
+## Where the app stands
+
+| State | Count | Decisions |
+| --- | --- | --- |
+| Working | 23 | Q2-4, Q6, Q7, Q9, Q10, Q13-17, Q20, Q22, Q24, Q38-41, Q46, Q47, Q53, Q54 |
+| Partly there | 22 | Q1, Q8, Q12, Q18, Q19, Q21, Q23, Q25-30, Q35, Q37, Q44, Q48-52, Q55 |
+| Not started | 10 | Q5, Q11, Q31-34, Q36, Q42, Q43, Q45 |
+
+"Working" means the feature exists in the code. Several still need testing on a real phone.
+
+## Suggested changes
+
+| Decision | Change | Why |
+| --- | --- | --- |
+| Q5, Q31 | Make ChatGPT an optional connection, not the first choice. Build a small Android test first. | The official open-source route is a preview, and its sign-in returns to a local `127.0.0.1` address, which suits computers better than phones. |
+| Q5, Q34 | Do not send user data to Gemini's free tier. | Google's terms let it use free-tier content to improve its products, and people may read it. That conflicts with Q15. |
+| Q33 | Ask once before using a new provider, then switch automatically. | Users should know which company receives their messages. |
+| Q34, Q36 | Start with one small backend and one provider. Add a second only when needed. | Free limits are shared by all users, so more providers do not remove the need for quotas. |
+| Q11 | Start with plans of up to three steps and one approval card. | Safer, easier to follow, and uses less of the free allowance. |
+| Q30 | Local questions must work with no AI key and no internet. | They are answered on the phone, but the chat currently refuses to send without a key. |
+| Q45 | Postpone downloadable capabilities. | Normal app updates already work, and this adds security risk for little user benefit. |
+| Q42 | Ask once, remember the answer, and show it on the backup screen. | Asking on every backup becomes tiring. |
+| Q28 | Show detailed progress only for tasks with several steps. | Simple requests finish in one or two seconds. |
+
+## New decision: Q56. Guided onboarding
+
+- A friendly Tally guide leads setup using short, prewritten lines stored in the app.
+- It works offline, without an AI key, and never waits for a server.
+- Order: welcome, name, currency, first expense, optional budget.
+- Users can log a first expense before finishing. Every step except currency can be skipped.
+- Restore from backup stays on the first screen.
+- AI, notifications, app lock and goals are offered later, when they become useful.
+
+## Build order
+
+1. **Trust:** fix message sorting, stuck follow-ups, wrong periods and missing minus signs. Test hundreds of realistic messages.
+2. **Easy start:** guided onboarding, and local answers without a key.
+3. **No key needed:** a small backend with per-user limits, and shorter prompts so each message costs less.
+4. **More helpful:** edit entries by chat, multi-step plans, automatic retry of queued messages, better reminders.
+5. **Optional extras:** ChatGPT connection, a second provider, voice.
+
+Each stage ships only after it is tested on a real phone.

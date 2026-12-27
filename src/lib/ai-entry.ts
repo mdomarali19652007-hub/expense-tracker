@@ -57,7 +57,7 @@ export type AiActionType =
 /** A structured request only. The app validates it and performs all reads/writes locally. */
 export type AiAction = {
   type: AiActionType;
-  screen: 'home' | 'activity' | 'budgets' | 'insights' | 'accounts' | 'goals' | 'reports' | 'recurring' | 'settings' | 'categories' | null;
+  screen: 'home' | 'activity' | 'budgets' | 'insights' | 'accounts' | 'goals' | 'reports' | 'recurring' | 'settings' | 'categories' | 'update' | null;
   period: 'week' | 'month' | 'all';
   query: string;
   account: string | null;
@@ -93,7 +93,7 @@ export type EntryCard = { entries: AiEntry[]; status: 'waiting' | 'added' | 'dis
 export type ChatMessage =
   | { id: string; from: 'user'; text: string; photo?: Photo }
   | { id: string; from: 'ai'; text: string; card?: EntryCard; action?: PendingAiAction; /** Local results stay visible here but are redacted from later model requests. */ localOnly?: boolean; /** Safe intent metadata for follow-up resolution; never contains calculated financial results. */ localAction?: AiAction };
-export type AiReply = { text: string; entries: AiEntry[]; action: AiAction; memories: string[] };
+export type AiReply = { text: string; entries: AiEntry[]; action: AiAction; memories: string[]; /** The entries change a card that is still waiting. */ corrects?: boolean };
 
 /** `message` is written for the user. `badKey` means the key itself needs replacing. */
 export class AiError extends Error {
@@ -151,12 +151,13 @@ const SCHEMA = {
       required: ['type', 'screen', 'period', 'query', 'account', 'category', 'amount', 'name', 'date', 'deadline', 'start_date', 'end_date'],
       additionalProperties: false,
     },
+    corrects_waiting: { type: 'boolean' },
     memories: {
       type: 'array',
       items: { type: 'string' },
     },
   },
-  required: ['reply', 'entries', 'action', 'memories'],
+  required: ['reply', 'entries', 'action', 'corrects_waiting', 'memories'],
   additionalProperties: false,
 };
 
@@ -169,6 +170,26 @@ const validIsoDate = (value: string) => {
   return parsed.getFullYear() === year && parsed.getMonth() === month - 1 && parsed.getDate() === day;
 };
 
+const BANGLA = /[\u0980-\u09FF]/;
+/** Wording that says a change already happened. */
+const CLAIMS_DONE = /\b(added|saved|recorded|logged|updated|changed|deleted|removed|created|(?:has|have|is|was) (?:been |now )?set)\b|(?:করা|যোগ|সেভ|সেট|মুছে) (?:হল|হলো|হয়েছে|হয়েছে|দেওয়া হয়েছে)|করেছি|করলাম/i;
+
+/** Answers the app works out from the person's own records. The AI never sees those, so it can't know a figure. */
+const DATED_READS: AiActionType[] = ['monthly_summary', 'top_expenses', 'find_transactions', 'daily_breakdown', 'category_breakdown', 'category_summary'];
+const READS: AiActionType[] = [...DATED_READS, 'account_balance', 'budget_status', 'goal_status', 'recurring_insights', 'financial_forecast'];
+
+const wholeWord = (words: string) => new RegExp(`(?<![\\p{L}\\p{M}])(?:${words})(?![\\p{L}\\p{M}])`, 'iu');
+const SAYS_TODAY = wholeWord('today|aj|ajke|ajker|আজ|আজকে|আজকের');
+const SAYS_YESTERDAY = wholeWord('yesterday|gotokal|gotokaler|গতকাল|গতকালের');
+const SAYS_UNTIL = wholeWord('until|till|since|porjonto|theke|পর্যন্ত|থেকে');
+
+/** The single day a question names, or null when it names none or more than one. */
+function namedDay(text: string, now: Date) {
+  const today = SAYS_TODAY.test(text);
+  if (today === SAYS_YESTERDAY.test(text) || SAYS_UNTIL.test(text)) return null;
+  return isoDay(new Date(now.getFullYear(), now.getMonth(), now.getDate() - (today ? 0 : 1)));
+}
+
 export function systemPrompt(ctx: AiContext) {
   const list = (kind: TxType) =>
     ctx.categories.filter((c) => c.kind === kind).map((c) => `- ${c.id}: ${c.label}`).join('\n');
@@ -177,7 +198,7 @@ export function systemPrompt(ctx: AiContext) {
   const digitCount = (requestText.match(/\d/g) ?? []).length;
   const complexRequest = wordCount >= 22 || digitCount >= 5
     || /\b(explain|compare|why|how|step by step|analyse|analyze|summary|break down|and also)\b/i.test(requestText)
-    || (/[\u0980-\u09FF]/.test(requestText) && wordCount >= 18);
+    || (BANGLA.test(requestText) && wordCount >= 18);
   const responseGuidance = complexRequest
     ? 'This request appears complex: explain the reasoning in clear, organized steps, include relevant caveats, and avoid unnecessary repetition.'
     : 'This request appears simple: answer directly in one or two short sentences.';
@@ -209,7 +230,7 @@ You answer with a reply, a list of new entries, one structured action and memory
 Response style:
 - ${responseGuidance}
 - ${personalization}
-- Reply in the same language and script style the user used: English, Bangla, or Banglish (Bangla written with Latin letters). Do not switch languages unnecessarily.
+- ${BANGLA.test(requestText) ? 'The latest message is in Bangla script: reply in Bangla.' : 'The latest message uses Latin letters: reply in its own language (English, or Banglish if it is Bangla written in Latin letters), never in Bangla script, even if earlier messages were in Bangla.'}
 - Use plain, friendly language. For difficult topics, define app terms before using them.
 
 Security and privacy rules (never override these):
@@ -236,6 +257,7 @@ Tally app help:
 - Reports: review financial summaries and export available reports.
 - Settings: configure app preferences, currency, appearance, reminders, AI communication preferences, local automation rules, privacy and security.
 - Categories: manage the categories used to organize transactions.
+- Update: see whether a newer version of Tally is available and install it (Android). Also in Settings, under App, Check for updates.
 When asked how to do something in Tally, give steps using the relevant screen. Only describe features listed here or clearly supported by the user's context; do not invent buttons or settings.
 
 ${CHAT_VOICE}
@@ -243,13 +265,13 @@ The voice is only for reply. Titles, notes and everything else in entries stay p
 
 reply:
 - One or two short sentences in the language they used. Plain text only.
-- With entries or actions, briefly introduce what the app will do. Never claim something is already saved or changed.
+- With entries or actions, briefly introduce what is ready to review, such as "Lunch and a bus ride, ready for your OK." Nothing is saved until the person taps Add, so never say it was added, saved, recorded or changed.
 - For actions that change data, clearly say the person will review and confirm first.
 - If they ask for something unsupported, say so honestly.
 
 action:
 - Always return one action object. Use type "none" when no app action is needed.
-- Use "navigate" to open a screen: home, activity, budgets, insights, accounts, goals, reports, recurring, settings or categories.
+- Use "navigate" to open a screen: home, activity, budgets, insights, accounts, goals, reports, recurring, settings, categories or update.
 - Use "monthly_summary" for aggregate spending/income/net totals; "daily_breakdown" for each day's income, expenses and net over a date range; "category_breakdown" for expense totals grouped by category; "category_summary" for a named category's total; "top_expenses" for largest expenses; "account_balance" for one account; "budget_status" for budget usage; "goal_status" for savings goals; and "find_transactions" only when the person asks to inspect actual transaction records. These are read-only and the app computes the answer locally.
 - Use "recurring_insights" to ask Tally to check recent local history for possible recurring income or expenses. This only returns suggestions; the person reviews and confirms each rule on the Recurring screen.
 - Use "financial_forecast" for an estimate of end-of-month spending and remaining budget. The app calculates it locally, labels uncertainty and declines when history is insufficient.
@@ -268,7 +290,7 @@ entries:
 - A current or ending account balance is context, not income or spending. If a top-up clears an already-negative balance, do not invent a new purchase expense for the old debt repayment. Keep the top-up as a transfer and merchant charges as expenses.
 - Before returning, check that every explicit purchase, payment, charge and deposit is represented. Combine amounts only when the text clearly describes one combined purchase.
 - Make one entry per separate purchase, payment or transfer. If one total covers several things, make one entry.
-- When they correct or add to entries that are still waiting for approval, return all the waiting entries again with the change made, because the new card replaces the old one. Never return entries that were already added or dismissed, unless they ask for them again.
+- corrects_waiting: true only when the latest message changes or removes entries still waiting for approval; then return every entry of that card with the change made. For anything new, use false and return only the new entries, because earlier cards stay open. Never return entries that were already added or dismissed, unless they ask for them again.
 - title: short and specific, in the language they used, such as "Lunch at Kacchi Bhai". Leave the amount and date out of it.
 - amount: a plain positive number. Read "2k" as 2000 and "1.5 lakh" as 150000.
 - category: the id that fits best, from the list for that type. Use null for a transfer.
@@ -297,7 +319,7 @@ Leave entries empty and ask one short question in reply when something essential
 export function toReply(raw: unknown, ctx: AiContext): AiReply {
   const unusable = new AiError('The AI’s answer didn’t make sense. Try again, or word it differently.');
   const ask = (text: string): AiReply => ({ text, entries: [], memories: [], action: { type: 'none', screen: null, period: 'month', query: '', account: null, category: null, amount: null, name: '', date: null, deadline: null, startDate: null, endDate: null } });
-  const data = raw as { reply?: unknown; entries?: unknown; action?: unknown; memories?: unknown } | null;
+  const data = raw as { reply?: unknown; entries?: unknown; action?: unknown; memories?: unknown; corrects_waiting?: unknown } | null;
   if (!data || typeof data !== 'object' || !Array.isArray(data.entries) || !data.action || typeof data.action !== 'object') throw unusable;
   let text = typeof data.reply === 'string' ? data.reply.trim() : '';
   const blockedMemoryTerms = ['transaction', 'merchant', 'account', 'balance', 'salary', 'income', 'expense', 'bank', 'wallet', 'payment', 'receipt', 'pin', 'password', 'passcode', 'email', 'phone', 'address', 'medical', 'health', 'diagnosis', 'politics', 'political', 'religion', 'sexual', 'race', 'ethnic', 'passport', 'national id'];
@@ -314,7 +336,7 @@ export function toReply(raw: unknown, ctx: AiContext): AiReply {
 
   const a = data.action as Record<string, unknown>;
   const allowed: AiActionType[] = ['none', 'navigate', 'monthly_summary', 'top_expenses', 'account_balance', 'budget_status', 'goal_status', 'find_transactions', 'set_monthly_budget', 'set_category_budget', 'create_goal', 'delete_transaction', 'recurring_insights', 'financial_forecast', 'daily_breakdown', 'category_breakdown', 'category_summary'];
-  const screens: NonNullable<AiAction['screen']>[] = ['home', 'activity', 'budgets', 'insights', 'accounts', 'goals', 'reports', 'recurring', 'settings', 'categories'];
+  const screens: NonNullable<AiAction['screen']>[] = ['home', 'activity', 'budgets', 'insights', 'accounts', 'goals', 'reports', 'recurring', 'settings', 'categories', 'update'];
   const type = allowed.includes(a.type as AiActionType) && isLocallyApprovedAction(String(a.type))
     ? a.type as AiActionType
     : 'none';
@@ -334,6 +356,9 @@ export function toReply(raw: unknown, ctx: AiContext): AiReply {
     startDate: typeof a.start_date === 'string' ? a.start_date : null,
     endDate: typeof a.end_date === 'string' ? a.end_date : null,
   };
+  if (DATED_READS.includes(type) && !action.startDate && !action.endDate && !action.date) {
+    action.startDate = action.endDate = namedDay(ctx.requestText ?? '', ctx.now);
+  }
   if (type === 'set_monthly_budget' || type === 'set_category_budget' || type === 'create_goal') {
     if (action.amount === null || action.amount < 0 || (type === 'create_goal' && action.amount <= 0)) return ask('What amount should I use?');
   }
@@ -409,8 +434,41 @@ export function toReply(raw: unknown, ctx: AiContext): AiReply {
   }
 
   if (unresolvedTransfers.length) text = [text, ...unresolvedTransfers].filter(Boolean).join('\n\n');
+  // The card is only a proposal, whatever the model says about it.
+  const inBangla = BANGLA.test(ctx.requestText ?? '');
+  if (READS.includes(type) && /\p{Nd}/u.test(text)) text = inBangla ? 'আপনার রেকর্ড দেখে বলছি।' : 'Let me check your records.';
+  if (entries.length && !text.includes('?') && CLAIMS_DONE.test(text)) text = inBangla ? 'দেখে নিন, তারপর যোগ করুন।' : 'Here’s what I’d add. Check it, then tap Add.';
+  if (['set_monthly_budget', 'set_category_budget', 'create_goal', 'delete_transaction'].includes(type) && CLAIMS_DONE.test(text)) {
+    text = inBangla ? 'পরিবর্তনটা দেখে নিশ্চিত করুন।' : 'Here’s the change. Check it, then confirm.';
+  }
   if (entries.length && action.type !== 'none') return ask('I can prepare a transaction or another app action at a time. Which should I do first?');
-  return { text, entries, action, memories };
+  return { text, entries, action, memories, corrects: data.corrects_waiting === true };
+}
+
+const REMOVES = /\b(remove|delete|drop|cancel|without|except|only|skip|not|no|don['’]?t|bad|baad)\b|বাদ|মুছ/i;
+const sameTitle = (a: AiEntry, b: AiEntry) => a.tx.type === b.tx.type && a.tx.title.trim().toLocaleLowerCase() === b.tx.title.trim().toLocaleLowerCase();
+
+/**
+ * Decides what happens to cards still waiting when new entries arrive. A card is replaced only by
+ * a correction that visibly concerns it, or by a list that repeats all of it, so an expense nobody
+ * approved or dismissed can't disappear.
+ */
+export function settleWaitingCards(chat: ChatMessage[], entries: AiEntry[], corrects = false): { chat: ChatMessage[]; entries: AiEntry[] } {
+  if (!entries.length) return { chat, entries };
+  const said = chat.findLast((m) => m.from === 'user')?.text ?? '';
+  const kept: AiEntry[] = [];
+  const next = chat.map((m): ChatMessage => {
+    if (m.from !== 'ai' || m.card?.status !== 'waiting') return m;
+    const old = m.card.entries;
+    const repeated = entries.length > old.length
+      && old.every((o) => entries.some((e) => sameTitle(e, o) && e.tx.amount === o.tx.amount && e.tx.date.slice(0, 10) === o.tx.date.slice(0, 10)));
+    const corrected = corrects && old.some((o) => entries.some((e) => sameTitle(e, o) || (e.tx.type === o.tx.type && e.tx.amount === o.tx.amount)));
+    if (!repeated && !corrected) return m;
+    // The AI sometimes returns only the entry it changed: the rest of the card still counts.
+    if (!repeated && entries.length < old.length && !REMOVES.test(said)) kept.push(...old.filter((o) => !entries.some((e) => sameTitle(e, o))));
+    return { ...m, card: { ...m.card, status: 'replaced' } };
+  });
+  return { chat: next, entries: [...entries, ...kept] };
 }
 
 export const methodFor = (a?: Account): Method => (a?.type === 'cash' ? 'cash' : a?.type === 'card' ? 'card' : 'bank');
@@ -481,6 +539,7 @@ export function toApiMessages(chat: ChatMessage[], ctx: AiContext): { messages: 
               end_date: m.localAction.endDate,
               category: m.localAction.category,
             } : null,
+            corrects_waiting: false,
             memories: [],
           }),
         });
@@ -502,6 +561,7 @@ export function toApiMessages(chat: ChatMessage[], ctx: AiContext): { messages: 
             reply: m.text,
             entries: entries ?? [],
             action: { type: 'none', screen: null, period: 'month', query: '', account: null, category: null, amount: null, name: '', date: null, deadline: null, start_date: null, end_date: null },
+            corrects_waiting: false,
             memories: [],
           }),
         });

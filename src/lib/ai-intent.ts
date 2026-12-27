@@ -1,5 +1,5 @@
 import { AI_PROVIDER_LABEL, PHOTO_MODEL, TEXT_MODEL, type AiAction, type AiContext, type AiActionType, type ChatMessage } from './ai-entry';
-import { addDays, periodRange, startOfDay } from './stats';
+import { addDays, addMonthsClamped, periodRange, startOfDay } from './stats';
 
 const DAY_NAMES = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'];
 const MAX_RANGE_DAYS = 366;
@@ -39,6 +39,11 @@ type DateRequest =
   | { status: 'invalid' | 'ambiguous' };
 
 const MONTH_PATTERN = 'January|February|March|April|May|June|July|August|September|October|November|December|Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec';
+/** One calendar date in any form `calendarDateRequest` reads. */
+const CALENDAR_DATE = new RegExp(
+  `\\b(?:\\d{4}-\\d{2}-\\d{2}|(?:\\d{1,2}\\s+(?:${MONTH_PATTERN})|(?:${MONTH_PATTERN})\\s+\\d{1,2})(?:,?\\s+\\d{4})?|\\d{1,2}[/-]\\d{1,2}(?:[/-]\\d{4})?)\\b`,
+  'i',
+);
 const MONTH_ALIASES: Record<string, number> = {
   january: 0, jan: 0, february: 1, feb: 1, march: 2, mar: 2, april: 3, apr: 3,
   may: 4, june: 5, jun: 5, july: 6, jul: 6, august: 7, aug: 7, september: 8,
@@ -104,14 +109,11 @@ function requestedDate(text: string, now: Date): DateRequest {
   return calendarDateRequest(text, now);
 }
 
-function exactDay(text: string, now: Date): string | null {
-  const request = requestedDate(text, now);
-  return request.status === 'valid' ? request.date : null;
-}
+const QUESTION = /\b(how much|how many|what|which|show|list|find|total|summary|summari[sz]e|break\s*down|breakdown|tell|see|view)\b|\?\s*$/i;
 
 function dateClarification(text: string, now: Date) {
   const hasFinancialIntent = /\b(spen[dt]|expense|transaction|income|paid|purchase|cost|how much|total)\b/i.test(text);
-  if (!hasFinancialIntent) return null;
+  if (!hasFinancialIntent || STATEMENT.test(text) || !QUESTION.test(text)) return null;
   if (explicitRange(text) || naturalRange(text, now)) return null;
   const request = requestedDate(text, now);
   if (request.status === 'invalid') return 'I couldn’t read that as a valid calendar date. Please give me a date such as “25 Dec 2026.”';
@@ -149,14 +151,15 @@ function validDate(year: number, month: number, day: number) {
   return date.getFullYear() === year && date.getMonth() === month && date.getDate() === day;
 }
 
+const FULL_MONTHS = 'January|February|March|April|May|June|July|August|September|October|November|December';
+const NATURAL_RANGE = new RegExp(
+  `(?:from\\s+)?(${FULL_MONTHS})\\s+(\\d{1,2})(?:,\\s*(\\d{4}))?\\s*(?:to|through|until|-)\\s*(${FULL_MONTHS})\\s+(\\d{1,2})(?:,\\s*(\\d{4}))?`,
+  'i',
+);
+
 function naturalRange(text: string, now: Date) {
   if (!/\b(from|between|through|to|until)\b/i.test(text)) return null;
-  const monthNames = 'January|February|March|April|May|June|July|August|September|October|November|December';
-  const rangePattern = new RegExp(
-    `(?:from\\s+)?(${monthNames})\\s+(\\d{1,2})(?:,\\s*(\\d{4}))?\\s*(?:to|through|until|-)\\s*(${monthNames})\\s+(\\d{1,2})(?:,\\s*(\\d{4}))?`,
-    'i',
-  );
-  const match = text.match(rangePattern);
+  const match = text.match(NATURAL_RANGE);
   if (!match) return null;
   let [, startMonthText, startDayText, startYearText, endMonthText, endDayText, endYearText] = match;
 
@@ -193,42 +196,93 @@ function naturalRange(text: string, now: Date) {
     endDate: `${endYear}-${String(endMonth + 1).padStart(2, '0')}-${String(endDay).padStart(2, '0')}` };
 }
 
-function periodFrom(text: string): AiAction['period'] | null {
-  if (/\b(this week|past 7 days|last 7 days|this past week)\b/i.test(text)) return 'week';
-  if (/\b(this month|month to date|so far this month)\b/i.test(text)) return 'month';
-  if (/\b(all time|ever|entire history)\b/i.test(text)) return 'all';
-  return null;
-}
+type TimeScope = Pick<AiAction, 'period' | 'startDate' | 'endDate' | 'date'>;
 
-function scopeFrom(text: string, previous: AiAction | undefined, now: Date) {
-  const range = explicitRange(text);
+const daysScope = (start: Date, end: Date): TimeScope => ({ period: 'month', startDate: dayString(start), endDate: dayString(end), date: null });
+const dayScope = (day: Date): TimeScope => ({ period: 'week', startDate: dayString(day), endDate: dayString(day), date: dayString(day) });
+const COUNT_WORDS: Record<string, number> = { two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, ten: 10, twelve: 12 };
+
+/**
+ * Reads the one time period a message names, and returns the message without it. A second period
+ * stays in `rest`, so the caller can tell that the question asked for more than it can answer.
+ */
+function timeScope(text: string, now: Date): { scope: TimeScope | null; rest: string } {
+  const today = startOfDay(now);
+  const without = (match: RegExpMatchArray) => text.slice(0, match.index) + ' ' + text.slice(match.index! + match[0].length);
+  const found = (pattern: RegExp, scope: (match: RegExpMatchArray) => TimeScope | null) => {
+    const match = text.match(pattern);
+    const value = match && scope(match);
+    return match && value ? { scope: value, rest: without(match) } : null;
+  };
+
+  const explicit = explicitRange(text);
+  if (explicit) {
+    return { scope: { period: 'week', ...explicit, date: null }, rest: text.replace(explicit.startDate, ' ').replace(explicit.endDate, ' ') };
+  }
   const natural = naturalRange(text, now);
-  if (range) return { period: 'week' as const, ...range, date: null };
-  if (natural) return { period: 'week' as const, ...natural, date: null };
 
-  const date = exactDay(text, now);
-  if (date) return { period: 'week' as const, startDate: date, endDate: date, date };
-
-  const period = periodFrom(text);
-  if (period) return { period, startDate: null, endDate: null, date: null };
-
-  if (/\blast month\b/i.test(text)) {
-    const start = new Date(now.getFullYear(), now.getMonth() - 1, 1);
-    const end = new Date(now.getFullYear(), now.getMonth(), 0);
-    return { period: 'month' as const, startDate: dayString(start), endDate: dayString(end), date: null };
-  }
-
-  if (previous) {
-    return {
-      period: previous.period,
-      startDate: previous.startDate,
-      endDate: previous.endDate,
-      date: previous.date,
-    };
-  }
-
-  return { period: 'month' as const, startDate: null, endDate: null, date: null };
+  return (natural && found(NATURAL_RANGE, () => ({ period: 'week', ...natural, date: null })))
+    ?? found(/\bday before yesterday\b/i, () => dayScope(addDays(today, -2)))
+    ?? found(/\b(\d{1,3})\s+days?\s+ago\b/i, (m) => dayScope(addDays(today, -Number(m[1]))))
+    ?? found(/\byesterday(?:['’]s)?\b/i, () => dayScope(addDays(today, -1)))
+    ?? found(/\btoday(?:['’]s)?\b/i, () => dayScope(today))
+    ?? found(/\b(?:this week|(?:this )?past week|(?:past|last) (?:7|seven) days)\b/i, () => ({ period: 'week', startDate: null, endDate: null, date: null }))
+    ?? found(/\b(?:this month|month to date)\b/i, () => ({ period: 'month', startDate: null, endDate: null, date: null }))
+    ?? found(/\b(?:all time|ever|entire history)\b/i, () => ({ period: 'all', startDate: null, endDate: null, date: null }))
+    ?? found(/\b(?:last|past|previous)\s+(\d{1,3}|two|three|four|five|six|seven|ten|twelve)\s+(day|week|month)s\b/i, (m) => {
+      const count = COUNT_WORDS[m[1].toLowerCase()] ?? Number(m[1]);
+      if (!count) return null;
+      const unit = m[2].toLowerCase();
+      if (unit !== 'month') return daysScope(addDays(today, 1 - count * (unit === 'week' ? 7 : 1)), today);
+      return daysScope(addDays(addMonthsClamped(today, -count), 1), today);
+    })
+    // Weeks start on Monday, like the week on Home.
+    ?? found(/\b(?:last|previous) week\b/i, () => {
+      const monday = addDays(today, -((today.getDay() + 6) % 7));
+      return daysScope(addDays(monday, -7), addDays(monday, -1));
+    })
+    ?? found(/\b(?:last|previous) month\b/i, () => daysScope(new Date(now.getFullYear(), now.getMonth() - 1, 1), new Date(now.getFullYear(), now.getMonth(), 0)))
+    ?? found(/\b(?:this year|year to date)\b/i, () => daysScope(new Date(now.getFullYear(), 0, 1), today))
+    ?? found(/\b(?:last|previous) year\b/i, () => daysScope(new Date(now.getFullYear() - 1, 0, 1), new Date(now.getFullYear() - 1, 11, 31)))
+    ?? found(/\b(last\s+)?(sunday|monday|tuesday|wednesday|thursday|friday|saturday)(?:['’]s)?\b/i, (m) => {
+      const back = (today.getDay() - DAY_NAMES.indexOf(m[2].toLowerCase()) + 7) % 7;
+      return dayScope(addDays(today, -(m[1] && !back ? 7 : back)));
+    })
+    ?? found(CALENDAR_DATE, (m) => {
+      const request = calendarDateRequest(m[0], now);
+      return request.status === 'valid' ? dayScope(new Date(`${request.date}T00:00:00`)) : null;
+    })
+    // "May" and "march" are ordinary words too, so those need a word such as "in" before them.
+    ?? found(new RegExp(`\\b(?:(?:in|during|for|of|last|this)\\s+(${MONTH_PATTERN})|((?!may\\b|mar\\b|march\\b)(?:${MONTH_PATTERN})))\\b(?:,?\\s+(\\d{4})\\b)?`, 'i'), (m) => {
+      const month = MONTH_ALIASES[(m[1] ?? m[2]).toLowerCase()];
+      const year = m[3] ? Number(m[3]) : now.getFullYear() - (month > now.getMonth() ? 1 : 0);
+      return daysScope(new Date(year, month, 1), new Date(year, month + 1, 0));
+    })
+    ?? found(/\b(?:in|during|for)\s+(20\d{2})\b/i, (m) => daysScope(new Date(Number(m[1]), 0, 1), new Date(Number(m[1]), 11, 31)))
+    ?? { scope: null, rest: text };
 }
+
+/** Words that may appear in a question about totals without changing what is being asked. */
+const KNOWN_WORDS = new Set((
+  'a an the my me i ive have has had did do does is are was were be been can could you please just all any of in on for from at to by with and or also so far until through between during within '
+  + 'it that this these those them same there about instead now then '
+  + 'how much many what whats which show list find see view tell give get display '
+  + 'total totals sum summary summarize summarise overall altogether break broken down breakdown split group grouped each per every day days daily category categories '
+  + 'spend spent spending expense expenses expenditure income earn earned earnings receive received net amount taka tk bdt '
+  + 'transaction transactions purchase purchases charge charges merchants actual make made most highest biggest largest top'
+).split(' '));
+
+/** True only when nothing in the message is left unexplained: no amount, name or unknown word. */
+function onlyKnownWords(rest: string, category: string | null, ctx: AiContext) {
+  const label = ctx.categories.find((item) => item.id === category)?.label ?? '';
+  const naming = new Set(`${label} ${category ?? ''}`.toLocaleLowerCase().split(/[^\p{L}\p{N}]+/u));
+  return rest.toLocaleLowerCase().replace(/['’]/g, '').split(/[^\p{L}\p{M}\p{N}]+/u)
+    .every((word) => !word || naming.has(word) || KNOWN_WORDS.has(word));
+}
+
+/** "I spent on food" or "Paid for transport" describes something to add, not a question. */
+const STATEMENT = /^\s*(?:i\s+|i['’]?ve\s+|have\s+)?(?:just\s+)?(?:spen[dt]|received|earned|made|got|had)\b/i;
+const FOLLOW_UP = /^\s*(?:and|also|now|then|what about|how about)\b/i;
 
 function boundedRange(startDate: string | null, endDate: string | null) {
   if (!startDate || !endDate) return true;
@@ -253,122 +307,73 @@ function isGeneralOrAmbiguousMessage(text: string) {
   return false;
 }
 
-/** Deterministically handles clear local financial questions and references to prior local reads. */
+/**
+ * Answers questions about totals and records on the phone. It acts only when it understands every
+ * word: a message that adds, changes or asks for anything else returns null and goes to the AI.
+ */
 export function routeFinancialIntent(chat: ChatMessage[], ctx: AiContext): AiAction | null {
   const latestIndex = chat.findLastIndex((message) => message.from === 'user');
   if (latestIndex < 0) return null;
   const text = chat[latestIndex].from === 'user' ? chat[latestIndex].text.trim() : '';
-  if (!text) return null;
-  if (isGeneralOrAmbiguousMessage(text)) return null;
+  if (!text || STATEMENT.test(text) || isGeneralOrAmbiguousMessage(text)) return null;
   if (dateClarification(text, ctx.now)) return null;
 
+  const own = selectedCategory(text, ctx);
+  const time = timeScope(text, ctx.now);
+  if (!onlyKnownWords(time.rest, own, ctx)) return null;
+
   // Only the immediately preceding AI result may establish follow-up scope.
-  const previous = latestIndex > 0 && chat[latestIndex - 1]?.from === 'ai'
-    ? chat[latestIndex - 1]
-    : undefined;
-  const previousAction = previous?.from === 'ai' ? previous.localAction : undefined;
-  const referencesPriorResult = /\b(that|those|these|them|it|same)\b/i.test(text);
-  const category = selectedCategory(text, ctx) ?? (referencesPriorResult ? previousAction?.category : null) ?? null;
-  if (/\bthat day\b/i.test(text) && previousAction
-    && !(previousAction.date || (previousAction.startDate && previousAction.startDate === previousAction.endDate))) {
-    return null;
-  }
-  let scope = scopeFrom(text, previousAction, ctx.now);
+  const before = latestIndex > 0 ? chat[latestIndex - 1] : undefined;
+  const previous = before?.from === 'ai' ? before.localAction : undefined;
+  const pointsBack = /\b(that|those|these|them|it|same)\b/i.test(text);
+  const followUp = previous && (pointsBack || FOLLOW_UP.test(text)) ? previous : undefined;
+  if (/\bthat day\b/i.test(text) && previous
+    && !(previous.date || (previous.startDate && previous.startDate === previous.endDate))) return null;
+
+  // "Break that down" means nothing without an answer to point at.
+  if (pointsBack && !previous && !time.scope && !own) return null;
+
+  const category = own ?? (pointsBack ? followUp?.category : null) ?? null;
+  let scope: TimeScope = time.scope
+    ?? (followUp && { period: followUp.period, startDate: followUp.startDate, endDate: followUp.endDate, date: followUp.date })
+    ?? { period: 'month', startDate: null, endDate: null, date: null };
   if (!boundedRange(scope.startDate, scope.endDate)) return null;
 
-  const customRange = explicitRange(text) || naturalRange(text, ctx.now);
-  if (customRange) {
-    const explicitlyDaily = /\b(each\s+day|each\s+of\s+the\s+(?:last|past)\s+7\s+days|per\s+day|daily|day[\s-]by[\s-]day|break\s*down|breakdown)\b/i.test(text);
-    const asksTransactions = !explicitlyDaily
-      && (/\b(actual\s+)?transactions?\b/i.test(text)
-      || /\b(show|list|find|which)\b.{0,40}\b(expenses?|purchases?|charges?|merchants?)\b/i.test(text));
-    const asksSummary = /\b(how much|total|summary|summari[sz]e|spen[dt])\b/i.test(text)
-      && !/\beach\s+day\b|\bdaily\b|\bday[\s-]by[\s-]day\b|\bbreak\s*down\b/i.test(text);
-    if (asksTransactions) {
-      return blankAction('find_transactions', {
-        ...scope,
-        query: '',
-        category,
-      });
-    }
-    if (asksSummary) {
-      return blankAction('monthly_summary', { ...scope, category });
-    }
-    if (/\b(break|split|group)\b.{0,30}\bby\b.{0,20}\bcategor(?:y|ies)\b/i.test(text)) {
-      return blankAction('category_breakdown', scope);
-    }
-    if (!/\b(show|list|find|actual|transactions?)\b/i.test(text)) {
-      return blankAction('daily_breakdown', { ...scope, category });
-    }
-  }
+  const has = (pattern: RegExp) => pattern.test(text);
+  const range = !!(explicitRange(text) || naturalRange(text, ctx.now));
+  const byCategory = has(/\bcategor(?:y|ies)\b/i);
+  const superlative = has(/\b(most|highest|biggest|largest|top)\b/i);
+  const byDay = !byCategory && (has(/\b(each|per|every|by|which|what|that)\s+day\b|\beach\s+of\s+the\b.*\bdays\b|\bdaily\b|\bbreak(?:ing)?\s*down\b|\bbreakdown\b|\bsplit\b/i) || (superlative && has(/\bday\b/i)));
 
-  const explicitlyDaily = /\b(each\s+day|each\s+of\s+the\s+(?:last|past)\s+7\s+days|per\s+day|daily|day[\s-]by[\s-]day|break\s*down|breakdown)\b/i.test(text);
-  const explicitTransactions =
-    !explicitlyDaily
-    && (/\b(actual\s+)?transactions?\b/i.test(text)
-    || /\b(show|list|find|which)\b.{0,40}\b(expenses?|purchases?|charges?|merchants?)\b/i.test(text)
-    || /\b(expenses?|purchases?|charges?|merchants?)\b.{0,40}\b(on|from)\b/i.test(text)
-      && /\b(show|list|find|which)\b/i.test(text));
-  const followupTransactions = previousAction
-    && /\b(those|these|them|that)\s+(expenses?|transactions?)\b/i.test(text);
-  if (explicitTransactions || followupTransactions) {
-    const dateQuery = !!(scope.date || scope.startDate);
-    const query = followupTransactions ? 'expense' : '';
-    if (query || dateQuery || category) {
-      return blankAction('find_transactions', {
-        ...scope,
-        query,
-        category,
-      });
-    }
-    return null;
+  if (byCategory) {
+    return has(/\b(break|broken|breakdown|split|group|grouped|by|per|each|show|top|biggest|highest|largest|most)\b/i) ? blankAction('category_breakdown', scope) : null;
   }
-
-  const categoryFollowup = previousAction && /\b(break|split|group|show)\b.{0,35}\b(by\s+)?categor(?:y|ies)\b/i.test(text);
-  if (categoryFollowup) {
-    return blankAction('category_breakdown', scope);
-  }
-  if (/\b(that|this|it|those|these)\b/i.test(text)
-    && /\b(break|split|group)\b.{0,35}\b(by\s+)?categor(?:y|ies)\b/i.test(text)
-    && !previousAction) {
-    return null;
-  }
-
-  const dailyFollowup = previousAction && /\b(break|split|show|give)\b.{0,35}\b(by\s+)?(day|daily|each\s+day)\b/i.test(text);
-  const dailyIntent = /\b(each\s+day|each\s+of\s+the\s+(?:last|past)\s+7\s+days|per\s+day|daily|day[\s-]by[\s-]day|which\s+day|what\s+day)\b/i.test(text)
-    || (/\b(most|highest|biggest)\b/i.test(text) && /\bday\b/i.test(text));
-  if ((dailyIntent || dailyFollowup) && !scope.startDate && !periodFrom(text) && !previousAction) {
-    scope = { ...scope, period: 'week' };
-  }
-  const oneDay = !!scope.date;
-  const exactDaySummary = oneDay
-    && /\b(how much|what did|total|summary|spen[dt]|cost)\b/i.test(text)
-    && !/\b(break down|breakdown|each day|per day|daily)\b/i.test(text);
-  if (exactDaySummary) {
-    return blankAction('monthly_summary', { ...scope, category });
-  }
-  if (dailyFollowup || dailyIntent || (oneDay && !explicitTransactions)) {
+  if (byDay) {
+    if (!time.scope && !followUp) scope = { ...scope, period: 'week' };
     return blankAction('daily_breakdown', { ...scope, category });
   }
-
-  if (category && /\b(spen[dt]|expense|cost|how much|total|breakdown|break down)\b/i.test(text)) {
-    return blankAction('category_summary', { ...scope, category });
+  if (superlative) {
+    return has(/\b(expenses?|purchases?|transactions?|charges?|spending)\b/i) ? blankAction('top_expenses', { ...scope, category }) : null;
   }
-
-  const categoryBreakdownIntent = /\b(break|split|group)\b.{0,30}\b(by\s+)?categor(?:y|ies)\b/i.test(text)
-    || /\b(spending|expenses?)\s+by\s+categor(?:y|ies)\b/i.test(text);
-  if (categoryBreakdownIntent) {
-    return blankAction('category_breakdown', scope);
+  if (has(/\btransactions?\b|\b(show|list|find|which|see|view)\b.{0,40}\b(expenses?|purchases?|charges?|merchants)\b/i)) {
+    if (has(/\bhow many\b/i)) return null;
+    const pointsAtRecords = !!followUp && pointsBack;
+    return time.scope || category || pointsAtRecords
+      ? blankAction('find_transactions', { ...scope, query: pointsAtRecords ? 'expense' : '', category })
+      : null;
   }
-
-  const aggregateIntent = /\b(how much|total|summary|summari[sz]e|spen[dt]|expenses?|income|received|net)\b/i.test(text);
-  const aggregateFollowup = previousAction && /\b(what about|and|also|instead)\b/i.test(text)
-    && /\b(week|month|today|yesterday|total|spent|spending|expenses?)\b/i.test(text);
-  if (aggregateIntent || aggregateFollowup) {
-    return blankAction('monthly_summary', { ...scope, category });
+  // "And yesterday?" keeps the kind of answer; "What about food?" narrows it to a category.
+  if (followUp && FOLLOW_UP.test(text) && (time.scope || own)) {
+    return blankAction(category ? 'category_summary' : followUp.type, { ...scope, category });
   }
-
-  return null;
+  if (category) {
+    return scope.date ? blankAction('monthly_summary', { ...scope, category }) : blankAction('category_summary', { ...scope, category });
+  }
+  if (has(/\b(how much|total|totals|sum|summary|summari[sz]e|overall|spen[dt]|spending|expenses?|expenditure|income|earn|earned|earnings|receive|received|net)\b/i)) {
+    return blankAction('monthly_summary', scope);
+  }
+  // A bare range such as "From December 1 to December 5" asks for the days in it.
+  return range ? blankAction('daily_breakdown', scope) : null;
 }
 
 export function configuredIdentityAnswer(text: string) {

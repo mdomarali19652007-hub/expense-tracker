@@ -9,6 +9,7 @@ import { Backdrop } from '@/components/motion';
 import { Card, Chip, IconButton, PressScale, T } from '@/components/ui';
 import { notificationPermission } from '@/lib/notify';
 import { parseAutomationRules, type AutomationRule, type AutomationRuleType } from '@/lib/automation-rules';
+import { expenseCategories as allExpenseCategories } from '@/lib/categories';
 import { money } from '@/lib/format';
 import { useSettings } from '@/state/settings';
 import { useStore } from '@/state/store';
@@ -24,10 +25,11 @@ const newRuleId = () => `rule-${Date.now()}-${Math.random().toString(36).slice(2
 export default function AiAutomation() {
   const { colors } = useAppTheme();
   const settings = useSettings();
-  const { categories } = useStore();
+  // Re-renders when categories change; the list itself also holds the built-in ones.
+  useStore();
   const parsed = useMemo(() => parseAutomationRules(settings.aiAutomationRules), [settings.aiAutomationRules]);
   const rules = parsed.valid ? parsed.rules : [];
-  const expenseCategories = categories.filter((category) => category.kind === 'expense');
+  const expenseCategories = allExpenseCategories();
   const [type, setType] = useState<AutomationRuleType>('categorize_keyword');
   const [keyword, setKeyword] = useState('');
   const [categoryId, setCategoryId] = useState('');

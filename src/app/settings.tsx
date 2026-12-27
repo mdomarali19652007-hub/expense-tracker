@@ -418,6 +418,14 @@ export default function SettingsScreen() {
             </View>
           ) : null}
         </Section>
+
+        {Platform.OS === 'android' ? (
+          <Section title="App">
+            <Card style={{ paddingVertical: 6 }}>
+              <DataRow icon="arrow-up-circle-outline" label="Check for updates" onPress={() => router.push('/update')} />
+            </Card>
+          </Section>
+        ) : null}
       </ScrollView>
 
       {backup.sheet}

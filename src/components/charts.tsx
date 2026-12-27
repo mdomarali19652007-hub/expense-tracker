@@ -132,7 +132,7 @@ export function WeeklyBars({ values, labels, height = 120 }: { values: number[];
         return (
           <View key={i} style={{ flex: 1, alignItems: 'center', gap: 6 }}>
             {today || peak ? (
-              <T variant="caption" color={today ? colors.ink : colors.inkSoft} numberOfLines={1} style={{ fontSize: 11 }}>
+              <T variant="caption" color={today ? colors.ink : colors.inkSoft} numberOfLines={1} style={{ fontSize: 11, marginHorizontal: -10, textAlign: 'center' }}>
                 {money(v, { cents: false })}
               </T>
             ) : null}
