@@ -1,16 +1,18 @@
 import { categoryOf } from './categories';
 import type { AiAction, AiContext } from './ai-entry';
-import { accountBalance, between, periodRange, sum, type Tx } from './stats';
+import { accountBalance, between, periodRange, startOfDay, sum, type Tx } from './stats';
 import { money } from './format';
 import { carriedInto } from './rollover';
 import { detectRecurringCandidates, estimateGoals, forecastMonth } from './financial-intelligence';
+import { isDateInActionScope, periodDates } from './ai-intent';
 const OLDER_HISTORY_DAYS = 90;
 /** Ask before a local read can search beyond the recent window. */
 export function requiresOlderHistory(action: AiAction, now = new Date()) {
   if (['account_balance', 'delete_transaction'].includes(action.type)) return true;
-  if (['monthly_summary', 'top_expenses', 'find_transactions'].includes(action.type) && action.period === 'all') return true;
-  if (action.date) {
-    const date = new Date(action.date + 'T00:00:00');
+  if (['monthly_summary', 'top_expenses', 'find_transactions', 'daily_breakdown', 'category_breakdown', 'category_summary'].includes(action.type)
+    && action.period === 'all') return true;
+  for (const value of [action.date, action.startDate].filter((date): date is string => !!date)) {
+    const date = new Date(value + 'T00:00:00');
     const cutoff = new Date(now);
     cutoff.setDate(cutoff.getDate() - OLDER_HISTORY_DAYS);
     if (Number.isFinite(date.getTime()) && date < cutoff) return true;
@@ -25,22 +27,35 @@ function periodTransactions(ctx: AiContext, period: AiAction['period']) {
   return between(ctx.transactions, start, end);
 }
 
-function dateKey(value: string) {
-  const d = new Date(value);
+function localDateKey(d: Date) {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
+function dateKey(value: string) {
+  return localDateKey(new Date(value));
 }
 
 function periodLabel(period: AiAction['period']) {
   return period === 'week' ? 'the last 7 days' : period === 'all' ? 'all time' : 'this month';
 }
 
+function actionScopeLabel(action: AiAction) {
+  if (action.startDate && action.endDate) return `${action.startDate} through ${action.endDate}`;
+  if (action.date) return action.date;
+  return periodLabel(action.period);
+}
+
 export function findActionMatches(action: AiAction, ctx: AiContext): Tx[] {
   // A date query and destructive matching must search the whole local history.
   // Otherwise a default month filter could hide an older duplicate and select the wrong row.
-  let records = action.type === 'delete_transaction' || action.date
+  let records = action.type === 'delete_transaction' || action.date || action.startDate
     ? ctx.transactions
     : periodTransactions(ctx, action.period);
-  if (action.date) records = records.filter((tx) => dateKey(tx.date) === action.date);
+  if (action.date) {
+    records = records.filter((tx) => dateKey(tx.date) === action.date);
+  } else if (action.startDate && action.endDate) {
+    records = records.filter((tx) => isDateInActionScope(action, tx.date, ctx.now));
+  }
   if (action.category) records = records.filter((tx) => tx.category === action.category);
   if (action.account) records = records.filter((tx) => tx.accountId === action.account || tx.toAccountId === action.account);
   const terms = action.query.toLocaleLowerCase().trim().split(/\s+/).filter(Boolean);
@@ -56,10 +71,55 @@ export function findActionMatches(action: AiAction, ctx: AiContext): Tx[] {
   return records.sort((a, b) => b.date.localeCompare(a.date));
 }
 
+export type DailyFinancialTotal = { date: string; income: number; expenses: number; net: number };
+
+/** Calculate a calendar-day row for every day in the requested inclusive range. */
+export function dailyTotals(action: AiAction, ctx: AiContext): DailyFinancialTotal[] | null {
+  let records = action.startDate || action.date
+    ? ctx.transactions.filter((tx) => isDateInActionScope(action, tx.date, ctx.now))
+    : periodTransactions(ctx, action.period);
+  if (action.category) {
+    records = records.filter((tx) => tx.type === 'expense' && tx.category === action.category);
+  }
+  const dates = periodDates(action, ctx.now);
+  let start: Date;
+  let end: Date;
+  if (dates) {
+    start = dates.start;
+    end = dates.end;
+  } else {
+    const transactionDays = records.map((tx) => startOfDay(new Date(tx.date))).filter((date) => Number.isFinite(date.getTime()));
+    if (!transactionDays.length) return [];
+    start = new Date(Math.min(...transactionDays.map((date) => date.getTime())));
+    end = new Date(Math.max(...transactionDays.map((date) => date.getTime())));
+    end.setDate(end.getDate() + 1);
+  }
+  const dayCount = Math.round((Date.UTC(end.getFullYear(), end.getMonth(), end.getDate())
+    - Date.UTC(start.getFullYear(), start.getMonth(), start.getDate())) / 86_400_000);
+  if (!Number.isFinite(dayCount) || dayCount < 1 || dayCount > 366) return null;
+  const result: DailyFinancialTotal[] = [];
+  for (let index = 0; index < dayCount; index += 1) {
+    const date = new Date(start);
+    date.setDate(date.getDate() + index);
+    const key = localDateKey(date);
+    const dayRecords = records.filter((tx) => dateKey(tx.date) === key);
+    const expenses = dayRecords.filter((tx) => tx.type === 'expense').reduce((total, tx) => total + tx.amount, 0);
+    const income = action.category
+      ? 0
+      : dayRecords.filter((tx) => tx.type === 'income').reduce((total, tx) => total + tx.amount, 0);
+    result.push({ date: key, expenses, income, net: income - expenses });
+  }
+  return result;
+}
+
 export function runAiReadAction(action: AiAction, ctx: AiContext): string {
-  const records = periodTransactions(ctx, action.period);
+  let records = periodTransactions(ctx, action.period);
+  if (action.startDate || action.date) {
+    records = ctx.transactions.filter((tx) => isDateInActionScope(action, tx.date, ctx.now));
+  }
   switch (action.type) {
     case 'monthly_summary': {
+      if (action.category) records = records.filter((tx) => tx.type !== 'transfer' && tx.category === action.category);
       const expenses = sum(records, 'expense');
       const income = sum(records, 'income');
       const count = records.filter((tx) => tx.type === 'expense').length;
@@ -68,14 +128,14 @@ export function runAiReadAction(action: AiAction, ctx: AiContext): string {
         return out;
       }, {})).sort((a, b) => b[1] - a[1])[0];
       const topLine = top ? ` Your biggest category was ${categoryOf(top[0]).label} (${money(top[1])}).` : '';
-      return `For ${periodLabel(action.period)}, you spent ${money(expenses)} and received ${money(income)}. Net: ${money(income - expenses)} across ${count} expenses.${topLine}`;
+      return `For ${actionScopeLabel(action)}, you spent ${money(expenses)} and received ${money(income)}. Net: ${money(income - expenses)} across ${count} expenses.${topLine}`;
     }
     case 'top_expenses': {
       let list = records.filter((tx) => tx.type === 'expense');
       if (action.category) list = list.filter((tx) => tx.category === action.category);
       list.sort((a, b) => b.amount - a.amount);
-      if (!list.length) return `I couldn't find any expenses for ${periodLabel(action.period)}.`;
-      return `Your biggest expenses for ${periodLabel(action.period)}:\n${list.slice(0, 5).map((tx, i) => `${i + 1}. ${tx.title} — ${money(tx.amount)} (${new Date(tx.date).toLocaleDateString()})`).join('\n')}`;
+      if (!list.length) return `I couldn't find any expenses for ${actionScopeLabel(action)}.`;
+      return `Your biggest expenses for ${actionScopeLabel(action)}:\n${list.slice(0, 5).map((tx, i) => `${i + 1}. ${tx.title} — ${money(tx.amount)} (${new Date(tx.date).toLocaleDateString()})`).join('\n')}`;
     }
     case 'account_balance': {
       const account = ctx.accounts.find((item) => item.id === action.account);
@@ -106,8 +166,43 @@ export function runAiReadAction(action: AiAction, ctx: AiContext): string {
     }
     case 'find_transactions': {
       const found = findActionMatches(action, ctx);
-      if (!found.length) return `I couldn't find a transaction matching “${action.query}” for ${periodLabel(action.period)}.`;
+      const description = action.query ? `matching “${action.query}”` : 'matching those filters';
+      if (!found.length) return `I couldn't find any transactions ${description} for ${actionScopeLabel(action)}.`;
       return `I found ${found.length} matching transaction${found.length === 1 ? '' : 's'}:\n${found.slice(0, 8).map((tx) => `• ${tx.title} — ${money(tx.amount)} on ${new Date(tx.date).toLocaleDateString()}`).join('\n')}`;
+    }
+    case 'daily_breakdown': {
+      const totals = dailyTotals(action, ctx);
+      if (totals === null) {
+        return 'That date range is too long for a daily breakdown. Choose a range of 366 days or less.';
+      }
+      if (!totals.length) return 'There are no transactions in the selected period.';
+      const maxExpenseDay = totals.reduce<(typeof totals)[number] | null>(
+        (max, row) => !max || row.expenses > max.expenses ? row : max,
+        null,
+      );
+      const output = totals.map((row) =>
+        `${new Date(`${row.date}T12:00:00`).toLocaleDateString(undefined, { weekday: 'long', month: 'short', day: 'numeric' })}: expenses ${money(row.expenses)}, income ${money(row.income)}, net ${money(row.net)}`,
+      ).join('\n');
+      const maxLine = maxExpenseDay && maxExpenseDay.expenses > 0
+        ? `\nHighest spending day: ${new Date(`${maxExpenseDay.date}T12:00:00`).toLocaleDateString()} (${money(maxExpenseDay.expenses)}).`
+        : '';
+      return `Daily income, expenses and net for ${actionScopeLabel(action)} (zero-transaction days included):\n${output}${maxLine}`;
+    }
+    case 'category_breakdown': {
+      const totals = records.filter((tx) => tx.type === 'expense').reduce<Record<string, number>>((out, tx) => {
+        out[tx.category] = (out[tx.category] ?? 0) + tx.amount;
+        return out;
+      }, {});
+      const sorted = Object.entries(totals).sort((a, b) => b[1] - a[1]);
+      if (!sorted.length) return `No expenses to group by category for ${actionScopeLabel(action)}.`;
+      return `Expense totals by category for ${actionScopeLabel(action)}:\n${sorted.map(([id, amount]) => `${categoryOf(id).label}: ${money(amount)}`).join('\n')}`;
+    }
+    case 'category_summary': {
+      const category = ctx.categories.find((item) => item.id === action.category && item.kind === 'expense');
+      if (!category) return 'I could not match that expense category in Tally.';
+      const matching = records.filter((tx) => tx.type === 'expense' && tx.category === category.id);
+      const total = matching.reduce((value, tx) => value + tx.amount, 0);
+      return `You spent ${money(total)} on ${category.label} across ${matching.length} transaction${matching.length === 1 ? '' : 's'} for ${actionScopeLabel(action)}.`;
     }
     case 'recurring_insights': {
       const recentCutoff = ctx.now.getTime() - 90 * 86_400_000;
