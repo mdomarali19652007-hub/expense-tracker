@@ -42,7 +42,10 @@ export default function AddTransaction({ initialType }: { initialType?: TxType }
   const [title, setTitle] = useState('');
   const [daysAgo, setDaysAgo] = useState(0);
   const [method, setMethod] = useState<Method>(type === 'income' ? 'bank' : 'card');
-  const [accountId, setAccountId] = useState(type === 'income' ? 'account-bank' : 'account-card');
+  /** Until one is picked, the account last used for this type, as in the AI chat. */
+  const [pickedAccount, setAccountId] = useState<string | null>(null);
+  const accountId = pickedAccount ?? txs.find((t) => t.type === type && accounts.some((a) => a.id === t.accountId))?.accountId
+    ?? (type === 'income' ? 'account-bank' : 'account-card');
   const selectedAccount = accounts.find((a) => a.id === accountId) ?? accounts[0];
   const [note, setNote] = useState('');
   const [repeat, setRepeat] = useState<RecurringFrequency | null>(null);
@@ -71,7 +74,7 @@ export default function AddTransaction({ initialType }: { initialType?: TxType }
     setType(t);
     setCategory(null);
     setMethod(t === 'income' ? 'bank' : 'card');
-    setAccountId(t === 'income' ? 'account-bank' : 'account-card');
+    setAccountId(null);
   };
 
   const savedOnce = useRef(false);
@@ -108,7 +111,7 @@ export default function AddTransaction({ initialType }: { initialType?: TxType }
       category,
       type,
       date: d.toISOString(),
-      method: selectedAccount?.type === 'cash' ? 'cash' : selectedAccount?.type === 'card' ? 'card' : method,
+      method: selectedAccount?.type === 'cash' ? 'cash' : selectedAccount?.type === 'card' ? 'card' : selectedAccount ? 'bank' : method,
       accountId: selectedAccount?.id ?? accountId,
       note: note.trim() || undefined,
     } satisfies Omit<Tx, 'id'>;

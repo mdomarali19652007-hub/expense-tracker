@@ -10,7 +10,7 @@ const OLDER_HISTORY_DAYS = 90;
 export function requiresOlderHistory(action: AiAction, now = new Date()) {
   if (['account_balance', 'delete_transaction'].includes(action.type)) return true;
   if (['monthly_summary', 'top_expenses', 'find_transactions', 'daily_breakdown', 'category_breakdown', 'category_summary'].includes(action.type)
-    && action.period === 'all') return true;
+    && action.period === 'all' && !action.date && !action.startDate) return true;
   for (const value of [action.date, action.startDate].filter((date): date is string => !!date)) {
     const date = new Date(value + 'T00:00:00');
     const cutoff = new Date(now);
@@ -40,6 +40,7 @@ function periodLabel(period: AiAction['period']) {
 }
 
 function actionScopeLabel(action: AiAction) {
+  if (action.startDate && action.startDate === action.endDate) return action.startDate;
   if (action.startDate && action.endDate) return `${action.startDate} through ${action.endDate}`;
   if (action.date) return action.date;
   return periodLabel(action.period);

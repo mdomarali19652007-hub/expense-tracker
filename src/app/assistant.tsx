@@ -11,7 +11,7 @@ import { PinPad } from '@/components/app-lock';
 import { Backdrop } from '@/components/motion';
 import { PrimaryButton } from '@/components/tx-form';
 import { Card, Chip, IconButton, PressScale, T, tap } from '@/components/ui';
-import { AiError, ask, MAX_TEXT, readyToSave, type AiAction, type AiContext, type AiProgressStage, type AiUndo, type ChatMessage, type EntryCard, type PendingAiAction, type Photo } from '@/lib/ai-entry';
+import { AiError, ask, MAX_TEXT, readyToSave, settleWaitingCards, type AiAction, type AiContext, type AiProgressStage, type AiUndo, type ChatMessage, type EntryCard, type PendingAiAction, type Photo } from '@/lib/ai-entry';
 import { recordAiActivity, type AiActivityInput, type AiActivityOperation } from '@/lib/ai-activity';
 import { describePendingAction, findActionMatches, requiresOlderHistory, runAiReadAction } from '@/lib/ai-actions';
 import { readAiKey } from '@/lib/ai-key';
@@ -504,13 +504,10 @@ export default function Assistant() {
         }
       }
 
-      // A new card replaces any older entry proposal still waiting for approval.
-      const before = reply.entries.length
-        ? chatNow().map((m): ChatMessage => (m.from === 'ai' && m.card?.status === 'waiting' ? { ...m, card: { ...m.card, status: 'replaced' } } : m))
-        : chatNow();
+      const { chat: before, entries } = settleWaitingCards(chatNow(), reply.entries, 'corrects' in reply && reply.corrects);
       setChat([
         ...before,
-        { id: newId(), from: 'ai', text: replyText, card: reply.entries.length ? { entries: reply.entries, status: 'waiting', ids: [] } : undefined, action: pending, localOnly, ...(isReadAction ? { localAction: reply.action } : {}) },
+        { id: newId(), from: 'ai', text: replyText, card: entries.length ? { entries, status: 'waiting', ids: [] } : undefined, action: pending, localOnly, ...(isReadAction ? { localAction: reply.action } : {}) },
       ]);
     } catch (e) {
       if (abort.signal.aborted) return;
@@ -672,8 +669,7 @@ export default function Assistant() {
         }
       }
       saved.current.delete(id);
-      const newer = chatNow().some((m) => m.from === 'ai' && m.card?.status === 'waiting');
-      setCard(id, { status: newer ? 'dismissed' : 'waiting', ids: [] });
+      setCard(id, { status: 'waiting', ids: [] });
       logActivity({ category: 'transaction', operation: 'transaction_entries', status: 'undone', provider: 'Local' });
     } catch (undoError) {
       setChat([...chatNow(), { id: newId(), from: 'ai', text: undoError instanceof Error ? undoError.message : 'Could not undo those transactions.' }]);

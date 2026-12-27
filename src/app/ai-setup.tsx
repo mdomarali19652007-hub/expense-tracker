@@ -35,7 +35,9 @@ export default function AiSetup() {
     try {
       await checkKey(clean);
       await saveAiKey(clean);
-      router.back();
+      // Opened directly, this screen has nothing behind it.
+      if (router.canGoBack()) router.back();
+      else router.replace('/assistant');
     } catch (e) {
       setError(e instanceof AiError ? e.message : 'Could not save the key on this phone.');
       setBusy(false);
@@ -46,7 +48,7 @@ export default function AiSetup() {
     <SafeAreaView style={{ flex: 1, backgroundColor: colors.bg }} edges={['top', 'bottom']}>
       <Backdrop />
       <View style={styles.top}>
-        <IconButton icon="close" label="Close" onPress={() => router.back()} />
+        <IconButton icon="close" label="Close" onPress={() => (router.canGoBack() ? router.back() : router.replace('/'))} />
         <T variant="bodyStrong">AI chat</T>
         <View style={{ width: 42 }} />
       </View>

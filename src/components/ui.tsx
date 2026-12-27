@@ -112,6 +112,8 @@ export function Money({
 }) {
   const { colors } = useAppTheme();
   const { whole, cents } = splitMoney(value);
+  // splitMoney drops the sign, so a balance below zero has to show its own.
+  const sign = prefix || (value < 0 && Number(`${whole.replace(/,/g, '')}.${cents || 0}`) > 0 ? '−' : '');
   const symbol = currencySymbol();
   const ink = color ?? colors.ink;
   const markHeight = size * 0.85;
@@ -120,7 +122,7 @@ export function Money({
 
   return (
     <View style={[{ flexDirection: 'row', alignItems: 'center', gap: size * 0.035 }, style]}>
-      {prefix ? <Text style={amountStyle}>{prefix}</Text> : null}
+      {sign ? <Text style={amountStyle}>{sign}</Text> : null}
       {symbol === '৳' ? (
         <Image
           source={require('../../assets/images/taka-symbol-mark.png')}

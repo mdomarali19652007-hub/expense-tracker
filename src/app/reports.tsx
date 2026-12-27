@@ -108,11 +108,13 @@ export default function Reports() {
                 </View>
                 <View style={[styles.netRow, { borderTopColor: colors.line }]}>
                   <T variant="caption" color={colors.inkSoft}>
-                    {r.net >= 0 ? 'Kept this month' : 'Overspent this month'}
+                    {!r.income ? 'Log your income to see what you keep' : r.net >= 0 ? 'Kept this month' : 'Spent more than came in'}
                   </T>
-                  <T variant="bodyStrong" color={r.net >= 0 ? colors.pos : colors.neg}>
-                    {money(Math.abs(r.net), { cents: false })}
-                  </T>
+                  {r.income ? (
+                    <T variant="bodyStrong" color={r.net >= 0 ? colors.pos : colors.neg}>
+                      {money(Math.abs(r.net), { cents: false })}
+                    </T>
+                  ) : null}
                 </View>
               </Card>
 
