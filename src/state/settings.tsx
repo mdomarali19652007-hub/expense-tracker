@@ -33,6 +33,10 @@ export type Settings = {
   quietHoursEnd: number;
   /** AI activity-log retention in days. Zero means keep until manually cleared. */
   aiLogRetentionDays: 0 | 30 | 90 | 365;
+  aiTone: 'friendly' | 'professional' | 'casual';
+  aiDetail: 'brief' | 'balanced' | 'detailed';
+  aiProactivity: 'low' | 'balanced' | 'high';
+  aiCustomInstructions: string;
 };
 
 const DEFAULTS: Settings = {
@@ -52,6 +56,10 @@ const DEFAULTS: Settings = {
   quietHoursStart: 22,
   quietHoursEnd: 8,
   aiLogRetentionDays: 0,
+  aiTone: 'friendly',
+  aiDetail: 'balanced',
+  aiProactivity: 'balanced',
+  aiCustomInstructions: '',
 };
 
 const FLAGS = ['onboarded', 'budgetAlerts', 'billReminders', 'dailyReminder', 'lock', 'lockBiometric', 'aiMemoryEnabled', 'smartCheckups', 'quietHoursEnabled'] as const;
@@ -90,6 +98,10 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
           else next.quietHoursEnd = h;
         }
       }
+      if (r.key === 'aiTone' && ['friendly', 'professional', 'casual'].includes(r.value)) next.aiTone = r.value as Settings['aiTone'];
+      if (r.key === 'aiDetail' && ['brief', 'balanced', 'detailed'].includes(r.value)) next.aiDetail = r.value as Settings['aiDetail'];
+      if (r.key === 'aiProactivity' && ['low', 'balanced', 'high'].includes(r.value)) next.aiProactivity = r.value as Settings['aiProactivity'];
+      if (r.key === 'aiCustomInstructions') next.aiCustomInstructions = r.value.slice(0, 500);
       if (r.key === 'aiLogRetentionDays') {
         const days = Number(r.value);
         if (days === 0 || days === 30 || days === 90 || days === 365) next.aiLogRetentionDays = days;
