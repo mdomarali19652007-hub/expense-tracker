@@ -29,6 +29,8 @@
     "src/lib/financial-intelligence.ts",
     "src/lib/ai-undo-policy.ts",
     "src/lib/automation-rules.ts",
-    "src/lib/report.ts"
+    "src/lib/report.ts",
+    "src/lib/habits.ts",
+    "src/lib/badges.ts"
   ]
 }

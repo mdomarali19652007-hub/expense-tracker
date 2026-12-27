@@ -60,12 +60,14 @@ export function AmountStep({
   onType,
   amount,
   setAmount,
+  extra,
   onNext,
 }: {
   type: TxType;
   onType: (t: TxType) => void;
   amount: string;
   setAmount: (fn: (a: string) => string) => void;
+  extra?: ReactNode;
   onNext: () => void;
 }) {
   const { colors } = useAppTheme();
@@ -84,6 +86,7 @@ export function AmountStep({
       setAmount={setAmount}
       action="Continue"
       actionIcon="arrow-forward"
+      extra={extra}
       onNext={onNext}
     />
   );
@@ -105,6 +108,7 @@ export function AmountPad<K extends string>({
   action,
   actionIcon,
   blocked,
+  extra,
   onNext,
 }: {
   /** The switch above the amount; left out when there's only one kind of entry. */
@@ -122,6 +126,8 @@ export function AmountPad<K extends string>({
   actionIcon: 'arrow-forward' | 'checkmark';
   /** Keeps the button off even with an amount typed, e.g. withdrawing more than there is. */
   blocked?: boolean;
+  /** Sits between the amount and the keypad. */
+  extra?: ReactNode;
   onNext: () => void;
 }) {
   const { colors } = useAppTheme();
@@ -170,6 +176,8 @@ export function AmountPad<K extends string>({
           </T>
         ) : null}
       </View>
+
+      {extra}
 
       <View style={styles.keypad}>
         {KEYS.map((k) => (
@@ -354,7 +362,7 @@ export function PrimaryButton({
   );
 }
 
-/** The confirmation after saving: a badge, the amount, what it was, and Done. */
+/** The confirmation after saving: a badge, the amount, what it was, one useful fact, and what to do next. */
 export function SavedScreen({
   icon,
   tint,
@@ -363,6 +371,9 @@ export function SavedScreen({
   prefix,
   title,
   lines,
+  highlight,
+  actions,
+  onDone = () => router.back(),
 }: {
   icon: IconName;
   tint: string;
@@ -371,6 +382,10 @@ export function SavedScreen({
   prefix?: string;
   title: string;
   lines: string[];
+  highlight?: string | null;
+  /** Smaller choices above Done, such as Undo. */
+  actions?: { label: string; icon: IconName; onPress: () => void }[];
+  onDone?: () => void;
 }) {
   const { colors } = useAppTheme();
   return (
@@ -389,10 +404,25 @@ export function SavedScreen({
               {l}
             </T>
           ))}
+          {highlight ? (
+            <View style={[styles.highlight, { backgroundColor: colors.surface }]}>
+              <T variant="bodyStrong" style={{ textAlign: 'center' }}>{highlight}</T>
+            </View>
+          ) : null}
         </Animated.View>
       </View>
-      <View style={styles.footer}>
-        <PrimaryButton label="Done" icon="checkmark" onPress={() => router.back()} />
+      <View style={[styles.footer, { gap: 10 }]}>
+        {actions?.length ? (
+          <View style={{ flexDirection: 'row', gap: 10 }}>
+            {actions.map((a) => (
+              <PressScale key={a.label} onPress={a.onPress} accessibilityRole="button" containerStyle={{ flex: 1 }} style={[styles.primary, { backgroundColor: colors.surface }]}>
+                <Ionicons name={a.icon} size={18} color={colors.ink} />
+                <T variant="bodyStrong">{a.label}</T>
+              </PressScale>
+            ))}
+          </View>
+        ) : null}
+        <PrimaryButton label="Done" icon="checkmark" onPress={onDone} />
       </View>
     </SafeAreaView>
   );
@@ -425,5 +455,6 @@ const styles = StyleSheet.create({
   check: { position: 'absolute', top: 12, right: 12, width: 22, height: 22, borderRadius: 11, alignItems: 'center', justifyContent: 'center' },
   summary: { flexDirection: 'row', alignItems: 'center', gap: 14, padding: 16, borderRadius: 22 },
   day: { width: 58, height: 66, borderRadius: 18, alignItems: 'center', justifyContent: 'center', gap: 2 },
+  highlight: { marginTop: 14, paddingHorizontal: 18, paddingVertical: 12, borderRadius: 18 },
   doneBadge: { width: 96, height: 96, borderRadius: 48, alignItems: 'center', justifyContent: 'center' },
 });

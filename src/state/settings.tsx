@@ -40,6 +40,8 @@ export type Settings = {
   aiProactivity: 'low' | 'balanced' | 'high';
   aiCustomInstructions: string;
   aiAutomationRules: string;
+  /** Days marked "Nothing spent", read with parseDays. Kept with the settings so backups carry them. */
+  noSpendDays: string;
 };
 
 const DEFAULTS: Settings = {
@@ -64,6 +66,7 @@ const DEFAULTS: Settings = {
   aiProactivity: DEFAULT_AI_PERSONALIZATION.proactivity,
   aiCustomInstructions: DEFAULT_AI_PERSONALIZATION.customInstructions,
   aiAutomationRules: '[]',
+  noSpendDays: '',
 };
 
 const FLAGS = ['onboarded', 'budgetAlerts', 'billReminders', 'dailyReminder', 'lock', 'lockBiometric', 'aiMemoryEnabled', 'smartCheckups', 'quietHoursEnabled'] as const;
@@ -92,6 +95,7 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
       if (r.key === 'name') next.name = r.value;
       if (r.key === 'aiAutomationRules') next.aiAutomationRules = r.value;
       if (r.key === 'currency') next.currency = r.value;
+      if (r.key === 'noSpendDays') next.noSpendDays = r.value;
       if (r.key === 'reminderHour') {
         const h = Number(r.value);
         if (Number.isInteger(h) && h >= 0 && h < 24) next.reminderHour = h;

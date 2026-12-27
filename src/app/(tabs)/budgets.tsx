@@ -16,6 +16,7 @@ import { applySplit, splitFrom } from '@/lib/limits';
 import { badgesFor } from '@/lib/badges';
 import { addDays, between, byCategory, daysInMonth, startOfDay, startOfMonth, sum } from '@/lib/stats';
 import { useNow } from '@/lib/use-now';
+import { useSettings } from '@/state/settings';
 import { useMonthBudget, useStore } from '@/state/store';
 import { useAppTheme } from '@/theme/theme';
 
@@ -24,6 +25,7 @@ export default function Budgets() {
   const { txs, budgets, rollover, split, setMonthlyBudget, setRollover } = useStore();
 
   const { goals } = useStore();
+  const { noSpendDays } = useSettings();
   const [editing, setEditing] = useState(false);
   /** A new budget waiting for a yes or no on the limits that go with it. */
   const [pending, setPending] = useState<{ total: number; limits: Record<ExpenseCategoryId, number> } | null>(null);
@@ -45,7 +47,7 @@ export default function Budgets() {
   const unassigned = Math.round((budget - limits) * 100) / 100;
   const budgeted = cats.filter((c) => limitOf(c.id) > 0);
   const onPace = budgeted.filter((c) => (spentBy[c.id] ?? 0) <= limitOf(c.id) * elapsed * 1.1).length;
-  const badges = badgesFor(txs, budgets, now);
+  const badges = badgesFor(txs, budgets, noSpendDays, now);
   const earned = badges.filter((b) => b.earned).length;
 
   const ids = cats.map((c) => c.id);

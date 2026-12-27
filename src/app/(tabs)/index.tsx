@@ -2,8 +2,10 @@ import Ionicons from '@expo/vector-icons/Ionicons';
 import { router } from 'expo-router';
 import { StyleSheet, View } from 'react-native';
 
+import { AddExpenseButton } from '@/components/add-button';
 import { MiniRing, WeeklyBars } from '@/components/charts';
 import { BudgetWarning } from '@/components/budget-warning';
+import { StreakCard } from '@/components/streak-card';
 import { TransactionRow } from '@/components/transaction-row';
 import { Card, IconButton, PressScale, Screen, SectionHeader, T } from '@/components/ui';
 
@@ -91,6 +93,10 @@ export default function Home() {
           </View>
         </View>
 
+        <View style={{ marginTop: 14 }}>
+          <StreakCard />
+        </View>
+
         <View>
           <SectionHeader title="This week" action={money(weekTotal)} />
           <Card>
@@ -101,6 +107,7 @@ export default function Home() {
                 <Ionicons name="bar-chart-outline" size={28} color={colors.inkFaint} />
                 <T variant="bodyStrong">A suspiciously quiet week</T>
                 <T variant="caption" color={colors.inkSoft}>Log something and watch the bars grow.</T>
+                {txs.length ? <AddExpenseButton /> : null}
               </View>
             )}
           </Card>
@@ -115,7 +122,8 @@ export default function Home() {
               <View style={{ alignItems: 'center', paddingVertical: 26, gap: 8 }}>
                 <Ionicons name="receipt-outline" size={28} color={colors.inkFaint} />
                 <T variant="bodyStrong">So quiet in here</T>
-                <T variant="caption" color={colors.inkSoft}>Did you spend nothing? Impressive. If not, tap +.</T>
+                <T variant="caption" color={colors.inkSoft}>Did you spend nothing? Impressive. If not, start here.</T>
+                <AddExpenseButton label="Add your first expense" />
               </View>
             )}
           </Card>
